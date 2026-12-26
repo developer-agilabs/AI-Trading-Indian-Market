@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>India Equity Compounder — NSE/BSE Fundamental Research Lab</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 17l6-6 4 4 8-8"></path>
+            <path d="M17 7h4v4"></path>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">Compounder<span>IN</span></div>
+          <div class="brand-sub">NSE / BSE Research Lab</div>
+        </div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-item active" data-view="overview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="screener">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+          <span>Screener</span>
+          <span class="nav-badge" id="navStockCount">0</span>
+        </button>
+        <button class="nav-item" data-view="watchlists">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          <span>Watchlists</span>
+        </button>
+        <button class="nav-item" data-view="import">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Scan & Import</span>
+        </button>
+        <button class="nav-item" data-view="ai-hub">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2l2.4 7.4L22 12l-7.6 2.6L12 22l-2.4-7.4L2 12l7.6-2.6z"/></svg>
+          <span>AI Research</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="ai-status-pill" id="sidebarAiStatus">
+          <span class="dot dot-muted"></span>
+          <span>AI: Prompt Mode</span>
+        </div>
+        <button class="btn-icon-text" id="themeToggle" title="Toggle light/dark theme">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <span id="themeLabel">Light Mode</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="main-wrap">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="pageTitle">Market Overview</h1>
+          <span class="topbar-sub" id="pageSubtitle">Long-term fundamental compounder discovery</span>
+        </div>
+        <div class="topbar-actions">
+          <div class="quick-search-wrap">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="globalSearch" placeholder="Jump to symbol (e.g. TCS, TRENT)..." />
+          </div>
+          <button class="btn btn-primary" id="topScanBtn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>Run Scan</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Live Scan Banner -->
+      <div class="scan-banner hidden" id="scanBanner">
+        <div class="scan-banner-info">
+          <span class="pulse-dot"></span>
+          <strong id="scanBannerTitle">Scanning Nifty 500...</strong>
+          <span id="scanBannerMeta" class="muted">0 / 0</span>
+        </div>
+        <div class="scan-progress-track">
+          <div class="scan-progress-fill" id="scanProgressFill" style="width:0%"></div>
+        </div>
+        <button class="btn btn-sm btn-danger" id="stopScanBtn">Stop</button>
+      </div>
+
+      <!-- Views Container -->
+      <main class="content">
+        <!-- OVERVIEW VIEW -->
+        <section id="view-overview" class="view active">
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">Stocks Analyzed</div>
+              <div class="kpi-value" id="kpiTotal">0</div>
+              <div class="kpi-hint">Local SQLite universe</div>
+            </div>
+            <div class="kpi-card accent-green">
+              <div class="kpi-label">Strong Picks (A / A+)</div>
+              <div class="kpi-value" id="kpiStrong">0</div>
+              <div class="kpi-hint">Score ≥ 74 / 100</div>
+            </div>
+            <div class="kpi-card accent-indigo">
+              <div class="kpi-label">GARP Opportunities</div>
+              <div class="kpi-value" id="kpiGarp">0</div>
+              <div class="kpi-hint">Growth at reasonable price</div>
+            </div>
+            <div class="kpi-card accent-amber">
+              <div class="kpi-label">Debt-Free Quality</div>
+              <div class="kpi-value" id="kpiDebtFree">0</div>
+              <div class="kpi-hint">Non-fin D/E ≤ 0.15</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Average Score</div>
+              <div class="kpi-value" id="kpiAvg">—</div>
+              <div class="kpi-hint">Across scored stocks</div>
+            </div>
+          </div>
+
+          <div class="empty-state hidden" id="overviewEmpty">
+            <div class="empty-icon">📈</div>
+            <h2>No Indian stocks analyzed yet</h2>
+            <p>Start with a quick <strong>Starter 30</strong> smoke scan (~30s), scan the full <strong>Nifty 500</strong>, or upload a <strong>Screener.in CSV/Excel</strong> export.</p>
+            <div class="empty-actions">
+              <button class="btn btn-primary" onclick="startQuickScan('starter')">Scan Starter 30 Now</button>
+              <button class="btn btn-secondary" onclick="startQuickScan('nifty500')">Scan Full Nifty 500</button>
+              <button class="btn btn-outline" onclick="switchView('import')">Upload Screener.in File</button>
+            </div>
+          </div>
+
+          <div id="overviewPopulated">
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Top Fundamental Compounders</h3>
+                  <button class="btn-link" onclick="switchView('screener')">View full screener →</button>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table compact" id="overviewTopTable">
+                    <thead>
+                      <tr>
+                        <th>Symbol</th>
+                        <th>Sector</th>
+                        <th class="num">CMP</th>
+                        <th class="num">PE</th>
+                        <th class="num">ROE%</th>
+                        <th class="num">3Y PAT</th>
+                        <th class="num">Score</th>
+                        <th>Grade</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="stack-col">
+                <div class="card">
+                  <div class="card-header"><h3>Grade Distribution</h3></div>
+                  <div id="gradeChart" class="chart-box"></div>
+                </div>
+                <div class="card">
+                  <div class="card-header"><h3>Top Sectors by Avg Score</h3></div>
+                  <div id="sectorChart" class="chart-box"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card mt-16">
+              <div class="card-header">
+                <h3>Valuation Zones & Quick Screens</h3>
+              </div>
+              <div class="preset-strip" id="overviewValZones"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREENER VIEW -->
+        <section id="view-screener" class="view">
+          <div class="preset-strip mb-12">
+            <button class="chip chip-preset active" data-preset="all">All Stocks</button>
+            <button class="chip chip-preset" data-preset="compounders">High Compounders (Score ≥ 72)</button>
+            <button class="chip chip-preset" data-preset="garp">GARP Gems (PEG ≤ 1.5)</button>
+            <button class="chip chip-preset" data-preset="debtfree">Debt-Free Moat (ROCE ≥ 18%)</button>
+            <button class="chip chip-preset" data-preset="pullback">Quality Pullbacks</button>
+            <button class="chip chip-preset" data-preset="clean">Zero Red Flags</button>
+            <button class="chip chip-preset" data-preset="financials">Banks & NBFCs</button>
+            <div class="spacer"></div>
+            <a class="btn btn-outline btn-sm" href="/api/stocks/export" target="_blank">Export CSV</a>
+          </div>
+
+          <div class="card filter-card mb-12">
+            <div class="filter-grid">
+              <div class="field">
+                <label>Search</label>
+                <input type="text" id="fSearch" placeholder="Symbol, name, industry" />
+              </div>
+              <div class="field">
+                <label>Sector</label>
+                <select id="fSector"><option value="">All Sectors</option></select>
+              </div>
+              <div class="field">
+                <label>Cap Tier</label>
+                <select id="fCap">
+                  <option value="">All Caps</option>
+                  <option value="large">Large Cap (≥ ₹50k Cr)</option>
+                  <option value="mid">Mid Cap (₹15k–50k Cr)</option>
+                  <option value="small">Small Cap (&lt; ₹15k Cr)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Grade</label>
+                <select id="fGrade">
+                  <option value="">Any</option>
+                  <option value="A+">A+ (82+)</option>
+                  <option value="A">A (74+)</option>
+                  <option value="B+">B+ (66+)</option>
+                  <option value="B">B (58+)</option>
+                  <option value="C">C (45+)</option>
+                  <option value="D">D (&lt;45)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Valuation Zone</label>
+                <select id="fValZone">
+                  <option value="">Any Zone</option>
+                  <option value="Attractive (GARP)">Attractive (GARP)</option>
+                  <option value="Undervalued">Undervalued</option>
+                  <option value="Fair Value">Fair Value</option>
+                  <option value="Slightly Expensive">Slightly Expensive</option>
+                  <option value="Expensive">Expensive</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Min Score</label>
+                <input type="number" id="fMinScore" placeholder="e.g. 68" min="0" max="100" />
+              </div>
+              <div class="field">
+                <label>Min ROE %</label>
+                <input type="number" id="fMinRoe" placeholder="e.g. 15" />
+              </div>
+              <div class="field">
+                <label>Min ROCE %</label>
+                <input type="number" id="fMinRoce" placeholder="e.g. 18" />
+              </div>
+              <div class="field">
+                <label>Min 3Y PAT %</label>
+                <input type="number" id="fMinPat" placeholder="e.g. 15" />
+              </div>
+              <div class="field">
+                <label>Max P/E</label>
+                <input type="number" id="fMaxPe" placeholder="e.g. 45" />
+              </div>
+              <div class="field">
+                <label>Max PEG</label>
+                <input type="number" id="fMaxPeg" step="0.1" placeholder="e.g. 1.5" />
+              </div>
+              <div class="field">
+                <label>Max D/E</label>
+                <input type="number" id="fMaxDe" step="0.1" placeholder="e.g. 0.5" />
+              </div>
+            </div>
+            <div class="filter-footer">
+              <label class="checkbox-inline"><input type="checkbox" id="fExclFin" /> Exclude Financials</label>
+              <label class="checkbox-inline"><input type="checkbox" id="fNoFlags" /> No Red Flags Only</label>
+              <span class="muted" id="screenerCountText">Showing 0 stocks</span>
+              <div class="spacer"></div>
+              <button class="btn btn-sm btn-outline" id="fResetBtn">Reset Filters</button>
+              <button class="btn btn-sm btn-primary" id="fApplyBtn">Apply Filters</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="table-wrap">
+              <table class="data-table sortable" id="screenerTable">
+                <thead>
+                  <tr>
+                    <th data-sort="symbol">Stock</th>
+                    <th data-sort="market_cap_cr" class="num">MCap (Cr)</th>
+                    <th data-sort="cmp" class="num">CMP (₹)</th>
+                    <th data-sort="pe" class="num">P/E</th>
+                    <th data-sort="peg" class="num">PEG</th>
+                    <th data-sort="roe" class="num">ROE%</th>
+                    <th data-sort="roce" class="num">ROCE%</th>
+                    <th data-sort="revenue_cagr_3y" class="num">3Y Rev</th>
+                    <th data-sort="profit_cagr_3y" class="num">3Y PAT</th>
+                    <th data-sort="debt_to_equity" class="num">D/E</th>
+                    <th data-sort="total_score" class="num sorted-desc">Score</th>
+                    <th>Pillars</th>
+                    <th>Tags / Flags</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- WATCHLISTS VIEW -->
+        <section id="view-watchlists" class="view">
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Create New Watchlist</h3>
+            </div>
+            <div class="inline-form">
+              <input type="text" id="wlNewName" placeholder="e.g. Multibagger Smallcaps" />
+              <input type="text" id="wlNewDesc" placeholder="Short description (optional)" />
+              <button class="btn btn-primary" id="wlCreateBtn">Create Watchlist</button>
+            </div>
+          </div>
+          <div id="watchlistsContainer" class="stack-col"></div>
+        </section>
+
+        <!-- SCAN & IMPORT VIEW -->
+        <section id="view-import" class="view">
+          <div class="grid-2">
+            <!-- Universe Scanner -->
+            <div class="card">
+              <div class="card-header">
+                <h3>1. Live NSE/BSE Scanner (yfinance)</h3>
+                <span class="tag tag-info">Free</span>
+              </div>
+              <p class="muted mb-12">Automatically fetches official NSE index constituents and pulls live price, valuation, 4–5Y financial statements, cash flows, and moving averages.</p>
+              <div class="field mb-12">
+                <label>Select Universe</label>
+                <select id="scanUniverseSelect">
+                  <option value="nifty500">Nifty 500 — Default (Broad Large/Mid/Small)</option>
+                  <option value="starter">Starter 30 — Fast Smoke Test (~30s)</option>
+                  <option value="nifty50">Nifty 50 — Blue Chips (~1 min)</option>
+                  <option value="nifty100">Nifty 100 — Large Caps (~2 min)</option>
+                  <option value="nifty200">Nifty 200 — Large & Mid Caps (~4 min)</option>
+                  <option value="midcap150">Midcap 150 (~3 min)</option>
+                  <option value="smallcap250">Smallcap 250 (~5 min)</option>
+                </select>
+              </div>
+              <div class="field mb-12">
+                <label>Optional Limit (leave blank for full universe)</label>
+                <input type="number" id="scanLimitInput" placeholder="e.g. 50 for a quick test" min="1" max="600" />
+              </div>
+              <button class="btn btn-primary w-full" id="startUniverseScanBtn">Start Universe Scan</button>
+
+              <hr class="divider" />
+              <h4 class="mb-8">Scan Specific NSE Symbols</h4>
+              <div class="inline-form">
+                <input type="text" id="customSymbolsInput" placeholder="TCS, INFY, POLYCAB, TRENT, CDSL" />
+                <button class="btn btn-secondary" id="scanCustomBtn">Fetch Symbols</button>
+              </div>
+            </div>
+
+            <!-- Screener.in Importer -->
+            <div class="card">
+              <div class="card-header">
+                <h3>2. Screener.in CSV / Excel Upload</h3>
+                <a class="btn-link" href="/api/upload/template" target="_blank">Download sample CSV</a>
+              </div>
+              <p class="muted mb-12">Upload either a <strong>Screener.in query/screen export</strong> (<code>.csv</code>/<code>.xlsx</code>) OR a <strong>single-company Excel workbook</strong> (<em>Export to Excel</em>). Adds promoter pledge, ROCE, 5Y CAGRs, and merges seamlessly with Yahoo Finance data.</p>
+
+              <div class="dropzone" id="dropzone">
+                <input type="file" id="screenerFileInput" accept=".csv,.xlsx,.xls,.xlsm" hidden />
+                <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <div class="dropzone-title">Drop Screener.in CSV or Excel file here</div>
+                <div class="dropzone-sub">or click to browse (.csv, .xlsx)</div>
+              </div>
+
+              <label class="checkbox-inline mt-12">
+                <input type="checkbox" id="enrichAfterUpload" checked />
+                Auto-enrich uploaded symbols with live yfinance history &amp; charts
+              </label>
+              <div id="uploadResult" class="mt-12"></div>
+            </div>
+          </div>
+
+          <div class="card mt-16">
+            <div class="card-header"><h3>Import History</h3></div>
+            <div class="table-wrap">
+              <table class="data-table compact" id="importLogsTable">
+                <thead>
+                  <tr><th>Time</th><th>Filename</th><th>Format</th><th class="num">Parsed</th><th class="num">Saved</th><th>Mapped Columns</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- AI RESEARCH HUB -->
+        <section id="view-ai-hub" class="view">
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Qualitative AI Research Lab</h3>
+              <button class="btn btn-sm btn-outline" onclick="switchView('settings')">Configure AI Provider</button>
+            </div>
+            <p class="muted mb-12">Combine quantitative scoring with deep qualitative due diligence (moats, management governance, Indian sector tailwinds, concall red flags). Works with <strong>Gemini, OpenAI, Anthropic, or local Ollama</strong> — or copy the structured research prompt with zero API keys.</p>
+            <div class="inline-form">
+              <select id="aiHubStockSelect"><option value="">Select a tracked stock...</option></select>
+              <button class="btn btn-primary" id="aiHubRunBtn">Generate Research Memo</button>
+            </div>
+          </div>
+          <div id="aiHubList" class="stack-col"></div>
+        </section>
+
+        <!-- SETTINGS VIEW -->
+        <section id="view-settings" class="view">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>Scoring Pillar Weights</h3>
+                <button class="btn-link" id="resetWeightsBtn">Reset defaults</button>
+              </div>
+              <p class="muted mb-12">Customize what matters most for your strategy. Weights normalize automatically to 100% and instantly re-score every stock in your database.</p>
+              <div id="weightsSliders" class="stack-col"></div>
+              <div class="weights-total mt-12">
+                <span>Normalized Sum: <strong id="weightsSumText">100%</strong></span>
+                <button class="btn btn-primary" id="saveWeightsBtn">Save &amp; Re-score All</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header"><h3>Optional AI Provider</h3></div>
+              <p class="muted mb-12">API keys are stored locally on your machine in <code>data/equity_lab.db</code> and never shared anywhere except your chosen provider.</p>
+              <div class="field mb-12">
+                <label>Provider</label>
+                <select id="aiProviderSelect">
+                  <option value="none">None (Prompt-Copy Mode — Free)</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI (or Compatible API)</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                  <option value="ollama">Ollama (Local Free LLM)</option>
+                </select>
+              </div>
+
+              <div class="ai-cfg-group" data-provider="gemini">
+                <div class="field mb-8"><label>Gemini API Key</label><input type="password" id="cfgGeminiKey" placeholder="AIza..." /></div>
+                <div class="field mb-8"><label>Gemini Model</label><input type="text" id="cfgGeminiModel" value="gemini-2.5-flash" /></div>
+              </div>
+              <div class="ai-cfg-group" data-provider="openai">
+                <div class="field mb-8"><label>OpenAI API Key</label><input type="password" id="cfgOpenaiKey" placeholder="sk-..." /></div>
+                <div class="field mb-8"><label>Model</label><input type="text" id="cfgOpenaiModel" value="gpt-4o-mini" /></div>
+                <div class="field mb-8"><label>Base URL</label><input type="text" id="cfgOpenaiUrl" value="https://api.openai.com/v1" /></div>
+              </div>
+              <div class="ai-cfg-group" data-provider="anthropic">
+                <div class="field mb-8"><label>Anthropic API Key</label><input type="password" id="cfgAnthropicKey" placeholder="sk-ant-..." /></div>
+                <div class="field mb-8"><label>Model</label><input type="text" id="cfgAnthropicModel" value="claude-3-5-sonnet-20241022" /></div>
+              </div>
+              <div class="ai-cfg-group" data-provider="ollama">
+                <div class="field mb-8"><label>Ollama Base URL</label><input type="text" id="cfgOllamaUrl" value="http://localhost:11434" /></div>
+                <div class="field mb-8"><label>Model Name</label><input type="text" id="cfgOllamaModel" value="llama3.1" /></div>
+              </div>
+
+              <button class="btn btn-primary w-full mt-12" id="saveAiBtn">Save AI Settings</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- STOCK DEEP-DIVE DRAWER -->
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer hidden" id="stockDrawer">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <div class="drawer-sym-row">
+          <h2 id="dSymbol">—</h2>
+          <span class="badge-exchange" id="dExchange">NSE</span>
+          <span class="grade-pill" id="dGrade">—</span>
+          <span class="zone-pill" id="dZone">—</span>
+        </div>
+        <div class="drawer-name" id="dName">—</div>
+        <div class="drawer-sector" id="dSector">—</div>
+      </div>
+      <div class="drawer-head-right">
+        <div class="score-ring" id="dScoreRing">
+          <span id="dScoreVal">—</span>
+          <small>/100</small>
+        </div>
+        <button class="btn-close" id="closeDrawerBtn" title="Close">✕</button>
+      </div>
+    </div>
+
+    <div class="drawer-toolbar">
+      <div class="drawer-price">
+        <strong id="dCmp">₹—</strong>
+        <span id="dRet1y" class="muted">1Y: —</span>
+        <span id="dCoverage" class="muted">Coverage: —</span>
+      </div>
+      <div class="drawer-actions">
+        <select id="dWatchlistSelect" class="select-sm"></select>
+        <button class="btn btn-sm btn-outline" id="dAddWatchlistBtn">+ Watchlist</button>
+        <button class="btn btn-sm btn-secondary" id="dRefreshBtn">↻ Refresh</button>
+      </div>
+    </div>
+
+    <div class="drawer-tabs">
+      <button class="dtab active" data-dtab="overview">Score & Overview</button>
+      <button class="dtab" data-dtab="financials">Financials</button>
+      <button class="dtab" data-dtab="ai">AI Research</button>
+      <button class="dtab" data-dtab="notes">My Notes</button>
+    </div>
+
+    <div class="drawer-body">
+      <div id="dtab-overview" class="dtab-panel active"></div>
+      <div id="dtab-financials" class="dtab-panel"></div>
+      <div id="dtab-ai" class="dtab-panel"></div>
+      <div id="dtab-notes" class="dtab-panel"></div>
+    </div>
+  </aside>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

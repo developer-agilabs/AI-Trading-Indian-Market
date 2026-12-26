@@ -1,0 +1,566 @@
+from __future__ import annotations
+
+import csv
+import io
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.ai_research import build_research_prompt, run_ai_research
+from app.config import APP_NAME, APP_VERSION, DEFAULT_WEIGHTS, STATIC_DIR, UPLOAD_DIR
+from app.db import (
+    add_to_watchlist,
+    create_watchlist,
+    delete_stock,
+    delete_watchlist,
+    get_ai_research_for_symbol,
+    get_ai_settings,
+    get_all_stocks,
+    get_import_logs,
+    get_recent_ai_research,
+    get_scan_history,
+    get_sectors,
+    get_stock,
+    get_symbol_watchlist_ids,
+    get_user_note,
+    get_watchlists,
+    get_weights,
+    init_db,
+    log_import,
+    remove_from_watchlist,
+    save_user_note,
+    set_setting,
+    upsert_stock,
+    utc_now_iso,
+)
+from app.fetchers.screener_importer import parse_screener_file
+from app.fetchers.yfinance_fetcher import fetch_stock_yfinance
+from app.scanner import rescore_all_stocks, scan_manager
+from app.scoring import score_stock
+from app.universe import fetch_universe
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+
+
+# ---------- Pydantic Models ----------
+
+class ScanRequest(BaseModel):
+    universe: str = "nifty500"
+    symbols: list[str] | None = None
+    limit: int | None = None
+
+
+class WatchlistCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    description: str = ""
+
+
+class WatchlistItemAdd(BaseModel):
+    symbol: str
+    notes: str = ""
+    target_price: float | None = None
+
+
+class WeightsUpdate(BaseModel):
+    growth: float = Field(ge=0, le=100)
+    profitability: float = Field(ge=0, le=100)
+    health: float = Field(ge=0, le=100)
+    valuation: float = Field(ge=0, le=100)
+    momentum: float = Field(ge=0, le=100)
+
+
+class AISettingsUpdate(BaseModel):
+    provider: str = "none"
+    gemini_api_key: str | None = None
+    gemini_model: str = "gemini-2.5-flash"
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = "https://api.openai.com/v1"
+    anthropic_api_key: str | None = None
+    anthropic_model: str = "claude-3-5-sonnet-20241022"
+    ollama_base_url: str = "http://localhost:11434"
+    ollama_model: str = "llama3.1"
+
+
+class UserNoteUpdate(BaseModel):
+    thesis: str = ""
+    risks: str = ""
+    checklist: dict[str, Any] = Field(default_factory=dict)
+
+
+class AIResearchRequest(BaseModel):
+    provider: str | None = None
+
+
+# ---------- Health & Overview ----------
+
+@app.get("/api/health")
+def api_health() -> dict[str, Any]:
+    return {"status": "ok", "app": APP_NAME, "version": APP_VERSION}
+
+
+@app.get("/api/overview")
+def api_overview() -> dict[str, Any]:
+    stocks = get_all_stocks(include_history=False)
+    scored = [s for s in stocks if s.get("total_score") is not None]
+    grade_counts: dict[str, int] = {"A+": 0, "A": 0, "B+": 0, "B": 0, "C": 0, "D": 0}
+    sector_stats: dict[str, list[float]] = {}
+    val_zones: dict[str, int] = {}
+
+    for s in scored:
+        g = s.get("grade") or "D"
+        grade_counts[g] = grade_counts.get(g, 0) + 1
+        sec = s.get("sector") or "Other"
+        sector_stats.setdefault(sec, []).append(float(s["total_score"]))
+        vz = s.get("valuation_zone") or "Unknown"
+        val_zones[vz] = val_zones.get(vz, 0) + 1
+
+    avg_score = round(sum(float(s["total_score"]) for s in scored) / len(scored), 1) if scored else 0.0
+    top_picks = scored[:8]
+    sector_ranking = sorted(
+        [
+            {"sector": sec, "count": len(vals), "avg_score": round(sum(vals) / len(vals), 1)}
+            for sec, vals in sector_stats.items()
+        ],
+        key=lambda x: x["avg_score"],
+        reverse=True,
+    )
+
+    ai_cfg = get_ai_settings()
+    return {
+        "total_stocks": len(stocks),
+        "scored_stocks": len(scored),
+        "strong_picks": sum(1 for s in scored if float(s["total_score"]) >= 74),
+        "garp_picks": sum(1 for s in scored if "GARP Pick" in (s.get("thesis_tags") or []) or s.get("valuation_zone") == "Attractive (GARP)"),
+        "debt_free_count": sum(1 for s in stocks if not s.get("is_financial") and s.get("debt_to_equity") is not None and s["debt_to_equity"] <= 0.15),
+        "avg_score": avg_score,
+        "grade_counts": grade_counts,
+        "valuation_zones": val_zones,
+        "sector_ranking": sector_ranking[:10],
+        "top_picks": top_picks,
+        "sectors": get_sectors(),
+        "ai_provider": ai_cfg.get("provider", "none"),
+        "ai_configured": ai_cfg.get("provider", "none") != "none",
+        "scan_status": scan_manager.get_status(),
+        "scan_history": get_scan_history(5),
+        "watchlists_count": len(get_watchlists()),
+    }
+
+
+# ---------- Stocks & Screener ----------
+
+@app.get("/api/stocks")
+def api_stocks(
+    q: str = "",
+    sector: str = "",
+    grade: str = "",
+    tag: str = "",
+    valuation_zone: str = "",
+    cap_tier: str = "",
+    min_score: float | None = None,
+    min_roe: float | None = None,
+    min_roce: float | None = None,
+    min_rev_cagr: float | None = None,
+    min_pat_cagr: float | None = None,
+    max_pe: float | None = None,
+    max_peg: float | None = None,
+    max_de: float | None = None,
+    exclude_financials: bool = False,
+    no_red_flags: bool = False,
+    sort_by: str = "total_score",
+    sort_dir: str = "desc",
+    limit: int = Query(default=250, ge=1, le=1000),
+) -> dict[str, Any]:
+    rows = get_all_stocks(include_history=False)
+    q_low = q.strip().lower()
+    sec_low = sector.strip().lower()
+    tag_low = tag.strip().lower()
+
+    def passes(s: dict[str, Any]) -> bool:
+        if q_low and q_low not in (s.get("symbol") or "").lower() and q_low not in (s.get("name") or "").lower() and q_low not in (s.get("industry") or "").lower():
+            return False
+        if sec_low and (s.get("sector") or "").lower() != sec_low:
+            return False
+        if grade and (s.get("grade") or "") != grade:
+            return False
+        if valuation_zone and (s.get("valuation_zone") or "") != valuation_zone:
+            return False
+        if tag_low and not any(tag_low in t.lower() for t in (s.get("thesis_tags") or [])):
+            return False
+        if exclude_financials and s.get("is_financial"):
+            return False
+        if no_red_flags and (s.get("red_flags") or []):
+            return False
+
+        mcap = s.get("market_cap_cr")
+        if cap_tier == "large" and (mcap is None or mcap < 50000):
+            return False
+        if cap_tier == "mid" and (mcap is None or not (15000 <= mcap < 50000)):
+            return False
+        if cap_tier == "small" and (mcap is None or mcap >= 15000):
+            return False
+
+        if min_score is not None and (s.get("total_score") is None or s["total_score"] < min_score):
+            return False
+        if min_roe is not None and (s.get("roe") is None or s["roe"] < min_roe):
+            return False
+        if min_roce is not None and (s.get("roce") is None or s["roce"] < min_roce):
+            return False
+        if min_rev_cagr is not None and (s.get("revenue_cagr_3y") is None or s["revenue_cagr_3y"] < min_rev_cagr):
+            return False
+        if min_pat_cagr is not None and (s.get("profit_cagr_3y") is None or s["profit_cagr_3y"] < min_pat_cagr):
+            return False
+        if max_pe is not None and (s.get("pe") is None or s["pe"] <= 0 or s["pe"] > max_pe):
+            return False
+        if max_peg is not None and (s.get("peg") is None or s["peg"] <= 0 or s["peg"] > max_peg):
+            return False
+        if max_de is not None and not s.get("is_financial") and (s.get("debt_to_equity") is None or s["debt_to_equity"] > max_de):
+            return False
+        return True
+
+    filtered = [s for s in rows if passes(s)]
+
+    allowed_sort = {
+        "total_score", "growth_score", "profitability_score", "health_score",
+        "valuation_score", "momentum_score", "market_cap_cr", "cmp", "pe", "peg",
+        "pb", "roe", "roce", "opm", "revenue_cagr_3y", "profit_cagr_3y",
+        "debt_to_equity", "dividend_yield", "return_1y", "pct_from_52w_high", "symbol",
+    }
+    key_col = sort_by if sort_by in allowed_sort else "total_score"
+    reverse = sort_dir.lower() != "asc"
+
+    if key_col == "symbol":
+        filtered.sort(key=lambda x: (x.get("symbol") or ""), reverse=reverse)
+    else:
+        non_null = [x for x in filtered if x.get(key_col) is not None]
+        nulls = [x for x in filtered if x.get(key_col) is None]
+        non_null.sort(key=lambda x: float(x[key_col]), reverse=reverse)
+        filtered = non_null + nulls
+
+    return {
+        "total": len(filtered),
+        "items": filtered[:limit],
+        "sectors": get_sectors(),
+    }
+
+
+@app.get("/api/stocks/export")
+def api_export_stocks_csv() -> StreamingResponse:
+    stocks = get_all_stocks(include_history=False)
+    cols = [
+        "symbol", "name", "sector", "industry", "total_score", "grade",
+        "growth_score", "profitability_score", "health_score", "valuation_score", "momentum_score",
+        "valuation_zone", "cmp", "market_cap_cr", "pe", "peg", "pb", "ev_ebitda",
+        "roe", "roce", "opm", "npm", "revenue_cagr_3y", "profit_cagr_3y",
+        "revenue_growth_yoy", "profit_growth_yoy", "debt_to_equity", "interest_coverage",
+        "cfo_to_pat_3y", "promoter_holding", "promoter_pledge", "dividend_yield",
+        "return_1y", "pct_from_52w_high", "data_coverage",
+    ]
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=cols + ["thesis_tags", "red_flags"])
+    writer.writeheader()
+    for s in stocks:
+        row = {c: s.get(c) for c in cols}
+        row["thesis_tags"] = "; ".join(s.get("thesis_tags") or [])
+        row["red_flags"] = "; ".join(s.get("red_flags") or [])
+        writer.writerow(row)
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=india_equity_compounders.csv"},
+    )
+
+
+@app.get("/api/stocks/{symbol}")
+def api_stock_detail(symbol: str) -> dict[str, Any]:
+    s = get_stock(symbol, include_history=True)
+    if not s:
+        raise HTTPException(status_code=404, detail=f"Stock '{symbol}' not found in database.")
+    s["watchlist_ids"] = get_symbol_watchlist_ids(symbol)
+    s["ai_research"] = get_ai_research_for_symbol(symbol)
+    s["user_note"] = get_user_note(symbol)
+    s["research_prompt"] = build_research_prompt(s)
+    return s
+
+
+@app.post("/api/stocks/{symbol}/refresh")
+def api_refresh_stock(symbol: str) -> dict[str, Any]:
+    clean = symbol.strip().upper().replace(".NS", "").replace(".BO", "")
+    data = fetch_stock_yfinance(clean)
+    if not data:
+        raise HTTPException(status_code=404, detail=f"Could not fetch live data for '{clean}' from Yahoo Finance (.NS/.BO).")
+    data["last_fetched_at"] = utc_now_iso()
+    upsert_stock(data, preserve_existing_non_null=True)
+    merged = get_stock(clean, include_history=False)
+    if merged:
+        scores = score_stock(merged, weights=get_weights())
+        scores["symbol"] = clean
+        upsert_stock(scores, preserve_existing_non_null=True)
+    return api_stock_detail(clean)
+
+
+@app.delete("/api/stocks/{symbol}")
+def api_delete_stock(symbol: str) -> dict[str, Any]:
+    ok = delete_stock(symbol)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Stock not found.")
+    return {"deleted": True, "symbol": symbol.upper()}
+
+
+@app.put("/api/stocks/{symbol}/note")
+def api_save_note(symbol: str, payload: UserNoteUpdate) -> dict[str, Any]:
+    save_user_note(symbol, payload.thesis, payload.risks, payload.checklist)
+    return get_user_note(symbol)
+
+
+# ---------- AI Qualitative Research ----------
+
+@app.post("/api/stocks/{symbol}/ai-research")
+async def api_ai_research(symbol: str, payload: AIResearchRequest | None = None) -> dict[str, Any]:
+    stock = get_stock(symbol, include_history=True)
+    if not stock:
+        raise HTTPException(status_code=404, detail=f"Stock '{symbol}' not found.")
+    try:
+        res = await run_ai_research(stock, custom_provider=payload.provider if payload else None)
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/ai-research")
+def api_recent_ai_research() -> dict[str, Any]:
+    return {"items": get_recent_ai_research(30)}
+
+
+# ---------- Scanner ----------
+
+@app.post("/api/scan/start")
+def api_scan_start(req: ScanRequest) -> dict[str, Any]:
+    return scan_manager.start_universe_scan(universe=req.universe, symbols=req.symbols, limit=req.limit)
+
+
+@app.post("/api/scan/stop")
+def api_scan_stop() -> dict[str, Any]:
+    stopped = scan_manager.stop()
+    return {"stopped": stopped, "status": scan_manager.get_status()}
+
+
+@app.get("/api/scan/status")
+def api_scan_status() -> dict[str, Any]:
+    return scan_manager.get_status()
+
+
+@app.get("/api/universes")
+def api_universes() -> dict[str, Any]:
+    return {
+        "items": [
+            {"id": "starter", "name": "Starter 30", "description": "Fast smoke scan of 30 blue-chip Indian leaders (~30s)"},
+            {"id": "nifty50", "name": "Nifty 50", "description": "India's top 50 large-cap companies (~1 min)"},
+            {"id": "nifty100", "name": "Nifty 100", "description": "Large-cap Nifty 50 + Nifty Next 50 (~2 min)"},
+            {"id": "nifty200", "name": "Nifty 200", "description": "Broad large & mid-cap leaders (~4 min)"},
+            {"id": "midcap150", "name": "Midcap 150", "description": "High-growth mid-cap universe (~3 min)"},
+            {"id": "nifty500", "name": "Nifty 500 (Default)", "description": "Complete Nifty 500 large, mid & small-cap universe (~8-12 min)"},
+            {"id": "smallcap250", "name": "Smallcap 250", "description": "Emerging small-cap compounders (~5 min)"},
+        ]
+    }
+
+
+@app.get("/api/universes/{universe}/preview")
+def api_universe_preview(universe: str) -> dict[str, Any]:
+    items = fetch_universe(universe)
+    return {"universe": universe, "count": len(items), "sample": items[:15]}
+
+
+# ---------- Screener.in Upload ----------
+
+@app.post("/api/upload/screener")
+async def api_upload_screener(
+    file: UploadFile = File(...),
+    enrich: bool = Query(default=False),
+) -> dict[str, Any]:
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    filename = file.filename or "screener_upload.csv"
+
+    # Save copy to uploads folder
+    safe_name = f"{utc_now_iso().replace(':', '-')}_{filename}"
+    (UPLOAD_DIR / safe_name).write_bytes(content)
+
+    try:
+        fmt, records, meta = parse_screener_file(content, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    weights = get_weights()
+    matched = 0
+    symbols_imported: list[str] = []
+    for rec in records:
+        sym = rec["symbol"]
+        rec["screener_updated_at"] = utc_now_iso()
+        upsert_stock(rec, preserve_existing_non_null=True)
+        merged = get_stock(sym, include_history=False)
+        if merged:
+            scores = score_stock(merged, weights=weights)
+            scores["symbol"] = sym
+            upsert_stock(scores, preserve_existing_non_null=True)
+            matched += 1
+            symbols_imported.append(sym)
+
+    log_id = log_import(filename, fmt, len(records), matched, meta)
+
+    enrich_started = False
+    if enrich and symbols_imported:
+        res = scan_manager.start_universe_scan(symbols=symbols_imported[:150])
+        enrich_started = bool(res.get("started"))
+
+    return {
+        "import_id": log_id,
+        "filename": filename,
+        "format_detected": fmt,
+        "rows_parsed": len(records),
+        "rows_saved": matched,
+        "columns_mapped": meta.get("columns_mapped", {}),
+        "enrich_started": enrich_started,
+        "symbols_preview": symbols_imported[:20],
+    }
+
+
+@app.get("/api/upload/logs")
+def api_upload_logs() -> dict[str, Any]:
+    return {"items": get_import_logs(20)}
+
+
+@app.get("/api/upload/template")
+def api_upload_template() -> StreamingResponse:
+    headers = [
+        "Name", "NSE Code", "BSE Code", "Sector", "CMP Rs.", "Mar Cap Rs.Cr.",
+        "P/E", "Price to book value", "PEG Ratio", "EV / EBITDA", "Div Yld %",
+        "ROCE %", "ROE %", "OPM %", "Debt / Eq", "Interest Coverage Ratio",
+        "Sales growth 3Years", "Profit growth 3Years", "Sales growth 5Years",
+        "Profit growth 5Years", "Qtr Sales Var %", "Qtr Profit Var %",
+        "Promoter holding %", "Pledged percentage", "CFO/PAT",
+    ]
+    sample_rows = [
+        ["Persistent Systems", "PERSISTENT", "533179", "Information Technology", 5600, 86000, 62, 14.2, 1.9, 41, 0.5, 31.4, 24.8, 17.5, 0.05, 45, 28.5, 34.2, 23.0, 29.5, 20.1, 24.3, 30.8, 0.0, 1.05],
+        ["Polycab India", "POLYCAB", "542652", "Industrials", 6800, 102000, 54, 11.4, 1.7, 36, 0.45, 27.6, 21.9, 13.8, 0.03, 38, 25.1, 28.8, 18.4, 24.1, 16.5, 19.2, 65.2, 0.0, 0.92],
+    ]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(headers)
+    w.writerows(sample_rows)
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=screener_template.csv"},
+    )
+
+
+# ---------- Watchlists ----------
+
+@app.get("/api/watchlists")
+def api_get_watchlists() -> dict[str, Any]:
+    return {"items": get_watchlists()}
+
+
+@app.post("/api/watchlists")
+def api_create_watchlist(payload: WatchlistCreate) -> dict[str, Any]:
+    try:
+        return create_watchlist(payload.name, payload.description)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Watchlist name already exists or invalid: {exc}")
+
+
+@app.delete("/api/watchlists/{watchlist_id}")
+def api_delete_watchlist(watchlist_id: int) -> dict[str, Any]:
+    ok = delete_watchlist(watchlist_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Watchlist not found.")
+    return {"deleted": True}
+
+
+@app.post("/api/watchlists/{watchlist_id}/items")
+def api_add_watchlist_item(watchlist_id: int, payload: WatchlistItemAdd) -> dict[str, Any]:
+    add_to_watchlist(watchlist_id, payload.symbol, payload.notes, payload.target_price)
+    return {"added": True, "symbol": payload.symbol.upper()}
+
+
+@app.delete("/api/watchlists/{watchlist_id}/items/{symbol}")
+def api_remove_watchlist_item(watchlist_id: int, symbol: str) -> dict[str, Any]:
+    remove_from_watchlist(watchlist_id, symbol)
+    return {"removed": True}
+
+
+# ---------- Settings ----------
+
+@app.get("/api/settings")
+def api_get_settings() -> dict[str, Any]:
+    ai = get_ai_settings()
+    # Mask API keys when returning to UI
+    masked_ai = dict(ai)
+    for k in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
+        v = ai.get(k) or ""
+        masked_ai[f"{k}_set"] = bool(v)
+        masked_ai[k] = f"••••{v[-4:]}" if len(v) >= 6 else ("••••" if v else "")
+    return {
+        "weights": get_weights(),
+        "default_weights": DEFAULT_WEIGHTS,
+        "ai": masked_ai,
+    }
+
+
+@app.put("/api/settings/weights")
+def api_update_weights(payload: WeightsUpdate) -> dict[str, Any]:
+    raw = payload.model_dump()
+    if sum(raw.values()) <= 0:
+        raise HTTPException(status_code=400, detail="Weights must sum to a positive number.")
+    set_setting("weights", raw)
+    rescored = rescore_all_stocks()
+    return {"weights": get_weights(), "rescored": rescored}
+
+
+@app.put("/api/settings/ai")
+def api_update_ai(payload: AISettingsUpdate) -> dict[str, Any]:
+    current = get_ai_settings()
+    data = payload.model_dump()
+    current["provider"] = data["provider"].lower().strip()
+    current["gemini_model"] = data["gemini_model"]
+    current["openai_model"] = data["openai_model"]
+    current["openai_base_url"] = data["openai_base_url"]
+    current["anthropic_model"] = data["anthropic_model"]
+    current["ollama_base_url"] = data["ollama_base_url"]
+    current["ollama_model"] = data["ollama_model"]
+
+    # Only update API keys if user typed a new non-masked value
+    for key_field in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
+        val = data.get(key_field)
+        if val is not None and not val.startswith("••••"):
+            current[key_field] = val.strip()
+
+    set_setting("ai", current)
+    return api_get_settings()
+
+
+# ---------- Static Frontend ----------
+
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
