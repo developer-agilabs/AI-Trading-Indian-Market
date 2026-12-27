@@ -553,6 +553,87 @@ textarea { resize: vertical; min-height: 90px; }
 .toast.ok { border-left-color: var(--green); }
 .toast.err { border-left-color: var(--red); }
 
+/* Freshness indicators */
+.fresh-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11px; font-weight: 600;
+  padding: 2px 9px; border-radius: 999px;
+  background: var(--bg-input); border: 1px solid var(--border);
+  color: var(--text-muted); white-space: nowrap;
+}
+.fresh-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
+.fresh-fresh { color: var(--green); border-color: rgba(16,185,129,0.35); background: var(--green-soft); }
+.fresh-fresh .fresh-dot { background: var(--green); }
+.fresh-aging { color: var(--amber); border-color: rgba(245,158,11,0.35); background: var(--amber-soft); }
+.fresh-aging .fresh-dot { background: var(--amber); }
+.fresh-stale { color: var(--red); border-color: rgba(239,68,68,0.35); background: var(--red-soft); }
+.fresh-stale .fresh-dot { background: var(--red); }
+.fresh-cell { display: inline-flex; align-items: center; gap: 5px; font-size: 11.2px; color: var(--text-muted); white-space: nowrap; }
+
+/* Technical Chart & Signals */
+.chart-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 10px; margin-bottom: 12px;
+}
+.btn-group {
+  display: inline-flex; background: var(--bg-input);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 2px; gap: 2px;
+}
+.tf-btn {
+  border: none; background: transparent; color: var(--text-muted);
+  padding: 5px 10px; border-radius: 6px; font-size: 11.8px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+}
+.tf-btn:hover { color: var(--text); }
+.tf-btn.active { background: var(--primary); color: #fff; }
+
+.overlay-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 11.8px; color: var(--text-muted); margin-bottom: 10px; }
+.overlay-bar label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+.trend-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+  margin-bottom: 12px;
+}
+.trend-card {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 10px 12px;
+}
+.trend-card .tl { font-size: 10.8px; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.trend-card .tv { font-size: 13.5px; font-weight: 700; margin-top: 3px; display: flex; align-items: baseline; justify-content: space-between; gap: 6px; white-space: nowrap; }
+.trend-card .tv small { font-size: 11px; font-weight: 600; white-space: nowrap; }
+.sig-bull { color: var(--green); }
+.sig-bear { color: var(--red); }
+.sig-neut { color: var(--amber); }
+
+.returns-strip {
+  display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
+  margin-bottom: 14px;
+}
+.ret-box {
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: 7px; padding: 6px 8px; text-align: center;
+}
+.ret-box .rl { font-size: 10px; color: var(--text-dim); font-weight: 600; }
+.ret-box .rv { font-size: 12px; font-weight: 700; margin-top: 1px; font-variant-numeric: tabular-nums; }
+
+.chart-stack {
+  position: relative;
+  background: var(--bg-card); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 10px 12px;
+}
+.chart-hover-bar {
+  display: flex; flex-wrap: wrap; gap: 12px;
+  font-size: 11.2px; color: var(--text-muted);
+  min-height: 18px; margin-bottom: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.subchart-label {
+  font-size: 10px; color: var(--text-dim); font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.04em;
+  margin: 6px 0 2px;
+}
+
 /* Responsive */
 @media (max-width: 1180px) {
   .kpi-grid { grid-template-columns: repeat(3, 1fr); }

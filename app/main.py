@@ -38,6 +38,7 @@ from app.db import (
     utc_now_iso,
 )
 from app.fetchers.screener_importer import parse_screener_file
+from app.fetchers.technicals import fetch_stock_chart_and_technicals
 from app.fetchers.yfinance_fetcher import fetch_stock_yfinance
 from app.scanner import rescore_all_stocks, scan_manager
 from app.scoring import score_stock
@@ -137,6 +138,31 @@ def api_overview() -> dict[str, Any]:
         reverse=True,
     )
 
+    from datetime import datetime, timezone
+    now_dt = datetime.now(timezone.utc)
+    fresh_24h = aging_7d = stale_7d = 0
+    timestamps: list[str] = []
+    for s in stocks:
+        ts = s.get("last_fetched_at") or s.get("screener_updated_at") or s.get("updated_at")
+        if ts:
+            timestamps.append(ts)
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                age_h = (now_dt - dt).total_seconds() / 3600.0
+                if age_h <= 24:
+                    fresh_24h += 1
+                elif age_h <= 168:
+                    aging_7d += 1
+                else:
+                    stale_7d += 1
+            except Exception:
+                stale_7d += 1
+        else:
+            stale_7d += 1
+    timestamps.sort()
+
     ai_cfg = get_ai_settings()
     return {
         "total_stocks": len(stocks),
@@ -145,6 +171,13 @@ def api_overview() -> dict[str, Any]:
         "garp_picks": sum(1 for s in scored if "GARP Pick" in (s.get("thesis_tags") or []) or s.get("valuation_zone") == "Attractive (GARP)"),
         "debt_free_count": sum(1 for s in stocks if not s.get("is_financial") and s.get("debt_to_equity") is not None and s["debt_to_equity"] <= 0.15),
         "avg_score": avg_score,
+        "freshness": {
+            "newest_at": timestamps[-1] if timestamps else None,
+            "oldest_at": timestamps[0] if timestamps else None,
+            "fresh_24h": fresh_24h,
+            "aging_7d": aging_7d,
+            "stale_7d": stale_7d,
+        },
         "grade_counts": grade_counts,
         "valuation_zones": val_zones,
         "sector_ranking": sector_ranking[:10],
@@ -173,6 +206,7 @@ def api_stocks(
     min_roce: float | None = None,
     min_rev_cagr: float | None = None,
     min_pat_cagr: float | None = None,
+    min_div_yield: float | None = None,
     max_pe: float | None = None,
     max_peg: float | None = None,
     max_de: float | None = None,
@@ -221,6 +255,8 @@ def api_stocks(
             return False
         if min_pat_cagr is not None and (s.get("profit_cagr_3y") is None or s["profit_cagr_3y"] < min_pat_cagr):
             return False
+        if min_div_yield is not None and (s.get("dividend_yield") is None or s["dividend_yield"] < min_div_yield):
+            return False
         if max_pe is not None and (s.get("pe") is None or s["pe"] <= 0 or s["pe"] > max_pe):
             return False
         if max_peg is not None and (s.get("peg") is None or s["peg"] <= 0 or s["peg"] > max_peg):
@@ -235,7 +271,8 @@ def api_stocks(
         "total_score", "growth_score", "profitability_score", "health_score",
         "valuation_score", "momentum_score", "market_cap_cr", "cmp", "pe", "peg",
         "pb", "roe", "roce", "opm", "revenue_cagr_3y", "profit_cagr_3y",
-        "debt_to_equity", "dividend_yield", "return_1y", "pct_from_52w_high", "symbol",
+        "debt_to_equity", "dividend_yield", "dividend_rate", "payout_ratio",
+        "dividend_streak_years", "dividend_growth_5y", "return_1y", "pct_from_52w_high", "symbol",
     }
     key_col = sort_by if sort_by in allowed_sort else "total_score"
     reverse = sort_dir.lower() != "asc"
@@ -264,7 +301,10 @@ def api_export_stocks_csv() -> StreamingResponse:
         "valuation_zone", "cmp", "market_cap_cr", "pe", "peg", "pb", "ev_ebitda",
         "roe", "roce", "opm", "npm", "revenue_cagr_3y", "profit_cagr_3y",
         "revenue_growth_yoy", "profit_growth_yoy", "debt_to_equity", "interest_coverage",
-        "cfo_to_pat_3y", "promoter_holding", "promoter_pledge", "dividend_yield",
+        "cfo_to_pat_3y", "promoter_holding", "promoter_pledge",
+        "dividend_yield", "dividend_yield_5y_avg", "dividend_rate", "payout_ratio",
+        "dividend_growth_5y", "dividend_streak_years", "ex_dividend_date",
+        "last_split_factor", "last_split_date", "bonus_count", "split_count", "face_value",
         "return_1y", "pct_from_52w_high", "data_coverage",
     ]
     buf = io.StringIO()
@@ -293,6 +333,22 @@ def api_stock_detail(symbol: str) -> dict[str, Any]:
     s["user_note"] = get_user_note(symbol)
     s["research_prompt"] = build_research_prompt(s)
     return s
+
+
+@app.get("/api/stocks/{symbol}/chart")
+def api_stock_chart(
+    symbol: str,
+    tf: str = Query(default="daily"),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    s = get_stock(symbol, include_history=False)
+    exch = (s.get("exchange") if s else None) or "NSE"
+    try:
+        return fetch_stock_chart_and_technicals(symbol, timeframe=tf, exchange=exch, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to compute chart/technicals: {exc}")
 
 
 @app.post("/api/stocks/{symbol}/refresh")
@@ -339,6 +395,94 @@ async def api_ai_research(symbol: str, payload: AIResearchRequest | None = None)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+@app.get("/api/corporate-actions")
+def api_corporate_actions(category: str = "", limit: int = Query(default=120, ge=1, le=500)) -> dict[str, Any]:
+    stocks = get_all_stocks(include_history=True)
+    cat_low = category.strip().lower()
+    events: list[dict[str, Any]] = []
+    div_leaders: list[dict[str, Any]] = []
+
+    counts = {
+        "bonus": 0,
+        "split": 0,
+        "demerger": 0,
+        "buyback": 0,
+        "rights": 0,
+        "other": 0,
+    }
+
+    for s in stocks:
+        sym = s["symbol"]
+        name = s.get("name") or sym
+        sector = s.get("sector") or ""
+        if (s.get("dividend_yield") or 0) > 0 or (s.get("dividend_rate") or 0) > 0:
+            div_leaders.append({
+                "symbol": sym,
+                "name": name,
+                "sector": sector,
+                "cmp": s.get("cmp"),
+                "dividend_yield": s.get("dividend_yield"),
+                "dividend_yield_5y_avg": s.get("dividend_yield_5y_avg"),
+                "dividend_rate": s.get("dividend_rate"),
+                "payout_ratio": s.get("payout_ratio"),
+                "dividend_growth_5y": s.get("dividend_growth_5y"),
+                "dividend_streak_years": s.get("dividend_streak_years"),
+                "ex_dividend_date": s.get("ex_dividend_date"),
+                "last_dividend_value": s.get("last_dividend_value"),
+                "last_split_factor": s.get("last_split_factor"),
+                "last_split_date": s.get("last_split_date"),
+                "face_value": s.get("face_value"),
+                "total_score": s.get("total_score"),
+                "grade": s.get("grade"),
+            })
+
+        for ev in (s.get("corporate_actions") or []):
+            cat = ev.get("category") or "Other"
+            cl = cat.lower()
+            if "bonus" in cl and "split / bonus" not in cl:
+                counts["bonus"] += 1
+            elif "split" in cl:
+                counts["split"] += 1
+            elif "demerger" in cl:
+                counts["demerger"] += 1
+            elif "buyback" in cl:
+                counts["buyback"] += 1
+            elif "right" in cl:
+                counts["rights"] += 1
+            else:
+                counts["other"] += 1
+
+            if cat_low and cat_low not in cl:
+                continue
+            events.append({
+                "symbol": sym,
+                "name": name,
+                "sector": sector,
+                "total_score": s.get("total_score"),
+                "grade": s.get("grade"),
+                **ev,
+            })
+
+    events.sort(key=lambda x: x.get("date") or "", reverse=True)
+    div_leaders.sort(key=lambda x: float(x.get("dividend_yield") or 0), reverse=True)
+
+    return {
+        "total_events": len(events),
+        "counts": counts,
+        "events": events[:limit],
+        "dividend_leaders": div_leaders,
+    }
+
+
+@app.post("/api/corporate-actions/refresh-all")
+def api_refresh_all_corporate_actions() -> dict[str, Any]:
+    stocks = get_all_stocks(include_history=False)
+    symbols = [s["symbol"] for s in stocks]
+    if not symbols:
+        return {"started": False, "reason": "No tracked stocks yet."}
+    return scan_manager.start_universe_scan(symbols=symbols)
 
 
 @app.get("/api/ai-research")

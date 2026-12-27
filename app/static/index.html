@@ -37,6 +37,10 @@
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           <span>Watchlists</span>
         </button>
+        <button class="nav-item" data-view="corporate-actions">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M9 16l2 2 4-4"/></svg>
+          <span>Div &amp; Actions</span>
+        </button>
         <button class="nav-item" data-view="import">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <span>Scan & Import</span>
@@ -69,7 +73,10 @@
       <header class="topbar">
         <div class="topbar-left">
           <h1 id="pageTitle">Market Overview</h1>
-          <span class="topbar-sub" id="pageSubtitle">Long-term fundamental compounder discovery</span>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="topbar-sub" id="pageSubtitle">Long-term fundamental compounder discovery</span>
+            <span class="fresh-pill hidden" id="topbarFreshness"></span>
+          </div>
         </div>
         <div class="topbar-actions">
           <div class="quick-search-wrap">
@@ -194,6 +201,7 @@
             <button class="chip chip-preset" data-preset="garp">GARP Gems (PEG ≤ 1.5)</button>
             <button class="chip chip-preset" data-preset="debtfree">Debt-Free Moat (ROCE ≥ 18%)</button>
             <button class="chip chip-preset" data-preset="pullback">Quality Pullbacks</button>
+            <button class="chip chip-preset" data-preset="dividends">Dividend Picks (≥1.5%)</button>
             <button class="chip chip-preset" data-preset="clean">Zero Red Flags</button>
             <button class="chip chip-preset" data-preset="financials">Banks & NBFCs</button>
             <div class="spacer"></div>
@@ -296,9 +304,11 @@
                     <th data-sort="revenue_cagr_3y" class="num">3Y Rev</th>
                     <th data-sort="profit_cagr_3y" class="num">3Y PAT</th>
                     <th data-sort="debt_to_equity" class="num">D/E</th>
+                    <th data-sort="dividend_yield" class="num">Div%</th>
                     <th data-sort="total_score" class="num sorted-desc">Score</th>
                     <th>Pillars</th>
                     <th>Tags / Flags</th>
+                    <th>Updated</th>
                   </tr>
                 </thead>
                 <tbody></tbody>
@@ -320,6 +330,92 @@
             </div>
           </div>
           <div id="watchlistsContainer" class="stack-col"></div>
+        </section>
+
+        <!-- CORPORATE ACTIONS & DIVIDENDS VIEW -->
+        <section id="view-corporate-actions" class="view">
+          <div class="kpi-grid mb-16">
+            <div class="kpi-card accent-green">
+              <div class="kpi-label">Bonus Issues</div>
+              <div class="kpi-value" id="caKpiBonus">0</div>
+              <div class="kpi-hint">Free bonus share events</div>
+            </div>
+            <div class="kpi-card accent-indigo">
+              <div class="kpi-label">Stock Splits</div>
+              <div class="kpi-value" id="caKpiSplit">0</div>
+              <div class="kpi-hint">Face-value subdivisions</div>
+            </div>
+            <div class="kpi-card accent-amber">
+              <div class="kpi-label">Demergers</div>
+              <div class="kpi-value" id="caKpiDemerger">0</div>
+              <div class="kpi-hint">Spin-offs &amp; restructurings</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Buybacks / Rights</div>
+              <div class="kpi-value" id="caKpiOther">0</div>
+              <div class="kpi-hint">Capital return events</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Dividend Payers</div>
+              <div class="kpi-value" id="caKpiDivPayers">0</div>
+              <div class="kpi-hint">Active yield &gt; 0%</div>
+            </div>
+          </div>
+
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Dividend Yield &amp; Consistency Leaders</h3>
+              <button class="btn btn-sm btn-secondary" id="caRefreshAllBtn">↻ Refresh All Tracked Stocks</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table compact" id="caDivTable">
+                <thead>
+                  <tr>
+                    <th>Stock</th>
+                    <th class="num">CMP</th>
+                    <th class="num">Div Yield</th>
+                    <th class="num">5Y Avg Yld</th>
+                    <th class="num">Annual ₹/Sh</th>
+                    <th class="num">Payout %</th>
+                    <th class="num">Streak</th>
+                    <th class="num">5Y Growth</th>
+                    <th>Ex-Div Date</th>
+                    <th>Last Split / Bonus</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Bonus Shares, Stock Splits, Demergers, Buybacks &amp; Rights</h3>
+              <div class="preset-strip" id="caFilterChips">
+                <button class="chip chip-ca active" data-cat="">All Events</button>
+                <button class="chip chip-ca" data-cat="bonus">Bonus</button>
+                <button class="chip chip-ca" data-cat="split">Splits</button>
+                <button class="chip chip-ca" data-cat="demerger">Demergers</button>
+                <button class="chip chip-ca" data-cat="buyback">Buybacks</button>
+                <button class="chip chip-ca" data-cat="rights">Rights</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table compact" id="caEventsTable">
+                <thead>
+                  <tr>
+                    <th>Ex-Date</th>
+                    <th>Stock</th>
+                    <th>Type</th>
+                    <th>Ratio / Details</th>
+                    <th>NSE / yfinance Subject</th>
+                    <th>Source</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         <!-- SCAN & IMPORT VIEW -->
@@ -494,6 +590,7 @@
         <strong id="dCmp">₹—</strong>
         <span id="dRet1y" class="muted">1Y: —</span>
         <span id="dCoverage" class="muted">Coverage: —</span>
+        <span class="fresh-pill" id="dFreshness">—</span>
       </div>
       <div class="drawer-actions">
         <select id="dWatchlistSelect" class="select-sm"></select>
@@ -503,15 +600,19 @@
     </div>
 
     <div class="drawer-tabs">
-      <button class="dtab active" data-dtab="overview">Score & Overview</button>
+      <button class="dtab active" data-dtab="overview">Score &amp; Overview</button>
+      <button class="dtab" data-dtab="chart">Chart &amp; Technicals</button>
       <button class="dtab" data-dtab="financials">Financials</button>
+      <button class="dtab" data-dtab="actions">Dividends &amp; Actions</button>
       <button class="dtab" data-dtab="ai">AI Research</button>
       <button class="dtab" data-dtab="notes">My Notes</button>
     </div>
 
     <div class="drawer-body">
       <div id="dtab-overview" class="dtab-panel active"></div>
+      <div id="dtab-chart" class="dtab-panel"></div>
       <div id="dtab-financials" class="dtab-panel"></div>
+      <div id="dtab-actions" class="dtab-panel"></div>
       <div id="dtab-ai" class="dtab-panel"></div>
       <div id="dtab-notes" class="dtab-panel"></div>
     </div>

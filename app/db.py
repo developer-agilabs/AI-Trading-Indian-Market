@@ -109,6 +109,21 @@ def init_db() -> None:
                 book_value REAL,
                 face_value REAL,
 
+                -- Dividends & Corporate Actions
+                dividend_rate REAL,
+                dividend_yield_5y_avg REAL,
+                payout_ratio REAL,
+                ex_dividend_date TEXT,
+                last_dividend_value REAL,
+                dividend_growth_5y REAL,
+                dividend_streak_years INTEGER,
+                last_split_factor TEXT,
+                last_split_date TEXT,
+                bonus_count INTEGER DEFAULT 0,
+                split_count INTEGER DEFAULT 0,
+                corporate_actions_json TEXT DEFAULT '[]',
+                dividend_history_json TEXT DEFAULT '{}',
+
                 -- Scoring output
                 total_score REAL,
                 grade TEXT,
@@ -211,6 +226,27 @@ def init_db() -> None:
             """
         )
 
+        # Safe migrations for existing databases
+        existing_cols = {r["name"] for r in conn.execute("PRAGMA table_info(stocks)").fetchall()}
+        migrations = {
+            "dividend_rate": "REAL",
+            "dividend_yield_5y_avg": "REAL",
+            "payout_ratio": "REAL",
+            "ex_dividend_date": "TEXT",
+            "last_dividend_value": "REAL",
+            "dividend_growth_5y": "REAL",
+            "dividend_streak_years": "INTEGER",
+            "last_split_factor": "TEXT",
+            "last_split_date": "TEXT",
+            "bonus_count": "INTEGER DEFAULT 0",
+            "split_count": "INTEGER DEFAULT 0",
+            "corporate_actions_json": "TEXT DEFAULT '[]'",
+            "dividend_history_json": "TEXT DEFAULT '{}'",
+        }
+        for col, col_type in migrations.items():
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE stocks ADD COLUMN {col} {col_type}")
+
         # Ensure default watchlist exists
         conn.execute(
             "INSERT OR IGNORE INTO watchlists (name, description, created_at) VALUES (?, ?, ?)",
@@ -301,10 +337,14 @@ def deserialize_stock(row: sqlite3.Row | dict[str, Any], include_history: bool =
     if include_history:
         d["annual_financials"] = _safe_json_loads(d.pop("annual_financials_json", "[]"), [])
         d["price_history"] = _safe_json_loads(d.pop("price_history_json", "[]"), [])
+        d["corporate_actions"] = _safe_json_loads(d.pop("corporate_actions_json", "[]"), [])
+        d["dividend_history"] = _safe_json_loads(d.pop("dividend_history_json", "{}"), {})
         d["raw_metrics"] = _safe_json_loads(d.pop("raw_metrics_json", "{}"), {})
     else:
+        d["corporate_actions_count"] = len(_safe_json_loads(d.pop("corporate_actions_json", "[]"), []))
         d.pop("annual_financials_json", None)
         d.pop("price_history_json", None)
+        d.pop("dividend_history_json", None)
         d.pop("raw_metrics_json", None)
     return d
 
@@ -322,6 +362,10 @@ STOCK_COLUMNS = {
     "free_cash_flow_cr", "total_debt_cr", "total_cash_cr",
     "promoter_holding", "promoter_pledge", "fii_holding", "dii_holding",
     "revenue_ttm_cr", "net_profit_ttm_cr", "ebitda_ttm_cr", "eps_ttm", "book_value", "face_value",
+    "dividend_rate", "dividend_yield_5y_avg", "payout_ratio", "ex_dividend_date",
+    "last_dividend_value", "dividend_growth_5y", "dividend_streak_years",
+    "last_split_factor", "last_split_date", "bonus_count", "split_count",
+    "corporate_actions_json", "dividend_history_json",
     "total_score", "grade", "growth_score", "profitability_score", "health_score",
     "valuation_score", "momentum_score", "data_coverage", "valuation_zone",
     "thesis_tags_json", "red_flags_json", "strengths_json", "score_breakdown_json",

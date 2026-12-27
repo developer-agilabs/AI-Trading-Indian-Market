@@ -15,7 +15,33 @@
     defaultWeights: { growth: 30, profitability: 25, health: 20, valuation: 15, momentum: 10 },
     aiConfigured: false,
     aiProvider: "none",
+    chartTf: "daily",
+    chartMode: "candles",
+    chartOverlays: { sma50: true, sma200: true, ema20: false, bb: false },
+    chartData: null,
   };
+
+  function parseUtcDate(iso) {
+    if (!iso) return null;
+    const s = String(iso);
+    const d = new Date(s.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(s) ? s : s + "Z");
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+
+  function freshnessMeta(iso) {
+    const d = parseUtcDate(iso);
+    if (!d) return { cls: "fresh-stale", text: "Never", full: "No timestamp recorded" };
+    const diffSec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    let text;
+    if (diffSec < 60) text = "Just now";
+    else if (diffSec < 3600) text = `${Math.floor(diffSec / 60)}m ago`;
+    else if (diffSec < 86400) text = `${Math.floor(diffSec / 3600)}h ago`;
+    else text = `${Math.floor(diffSec / 86400)}d ago`;
+    const hours = diffSec / 3600;
+    const cls = hours <= 24 ? "fresh-fresh" : (hours <= 168 ? "fresh-aging" : "fresh-stale");
+    const full = d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) + " IST";
+    return { cls, text, full };
+  }
 
   // ---------- Helpers ----------
   const $ = (sel) => document.querySelector(sel);
@@ -283,6 +309,7 @@
     overview: ["Market Overview", "Long-term fundamental compounder discovery"],
     screener: ["Stock Screener", "Filter & rank NSE/BSE equities by fundamentals and valuation"],
     watchlists: ["Watchlists", "Track high-conviction ideas and buy-on-dip candidates"],
+    "corporate-actions": ["Dividends & Corporate Actions", "Dividend yields, payouts, bonus shares, stock splits, demergers & buybacks (NSE + yfinance)"],
     import: ["Scan & Import", "Scan Nifty 500 via yfinance or upload Screener.in CSV/Excel"],
     "ai-hub": ["AI Research Hub", "Institutional qualitative memos on top compounders"],
     settings: ["Settings", "Customize scoring pillar weights and optional AI provider"],
@@ -299,6 +326,7 @@
     if (view === "overview") loadOverview();
     if (view === "screener") loadScreener();
     if (view === "watchlists") loadWatchlists();
+    if (view === "corporate-actions") loadCorporateActions();
     if (view === "import") loadImportLogs();
     if (view === "ai-hub") loadAiHub();
     if (view === "settings") loadSettings();
@@ -376,6 +404,18 @@
         updateScanBanner(data.scan_status);
         ensureScanPolling();
       }
+
+      const fr = data.freshness || {};
+      const fp = $("#topbarFreshness");
+      if (fr.newest_at) {
+        const m = freshnessMeta(fr.newest_at);
+        fp.className = `fresh-pill ${m.cls}`;
+        fp.title = `Latest analysis: ${m.full} | Fresh (<24h): ${fr.fresh_24h} | Aging (1-7d): ${fr.aging_7d} | Stale (>7d): ${fr.stale_7d}`;
+        fp.innerHTML = `<span class="fresh-dot"></span>Last analyzed ${esc(m.text)}${fr.stale_7d ? ` · ${fr.stale_7d} stale` : ""}`;
+        fp.classList.remove("hidden");
+      } else {
+        fp.classList.add("hidden");
+      }
     } catch (err) {
       toast(`Failed to load overview: ${err.message}`, "err");
     }
@@ -425,7 +465,7 @@
 
       const tbody = $("#screenerTable tbody");
       if (!data.items.length) {
-        tbody.innerHTML = `<tr><td colspan="13" style="text-align:center;padding:36px;" class="muted">No stocks match your current filters. Try resetting filters or running a scan.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="15" style="text-align:center;padding:36px;" class="muted">No stocks match your current filters. Try resetting filters or running a scan.</td></tr>`;
         return;
       }
 
@@ -457,6 +497,7 @@
             <td class="num">${fmtNum(s.revenue_cagr_3y, 1, "%")}</td>
             <td class="num">${fmtNum(s.profit_cagr_3y, 1, "%")}</td>
             <td class="num">${s.is_financial ? `<span class="muted">Fin</span>` : fmtNum(s.debt_to_equity, 2)}</td>
+            <td class="num">${fmtNum(s.dividend_yield, 2, "%")}</td>
             <td class="num">
               <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
                 <strong style="color:${scoreColor(s.total_score)}">${fmtNum(s.total_score, 1)}</strong>
@@ -465,6 +506,12 @@
             </td>
             <td>${mini}</td>
             <td>${tagChips}${flagChip}</td>
+            <td>${(() => {
+              const ts = s.last_fetched_at || s.screener_updated_at || s.updated_at;
+              const fm = freshnessMeta(ts);
+              const tip = `Last analyzed: ${fm.full}${s.screener_updated_at ? " (includes Screener data)" : ""}`;
+              return `<span class="fresh-cell ${fm.cls}" style="background:none;border:none;" title="${esc(tip)}"><span class="fresh-dot"></span>${esc(fm.text)}</span>`;
+            })()}</td>
           </tr>
         `;
       }).join("");
@@ -484,6 +531,8 @@
       $("#fMaxDe").value = "0.2"; $("#fMinRoce").value = "18"; $("#fExclFin").checked = true;
     } else if (preset === "pullback") {
       $("#fMinScore").value = "66"; state.sortBy = "pct_from_52w_high"; state.sortDir = "asc";
+    } else if (preset === "dividends") {
+      state.sortBy = "dividend_yield"; state.sortDir = "desc";
     } else if (preset === "clean") {
       $("#fNoFlags").checked = true; $("#fMinScore").value = "60";
     } else if (preset === "financials") {
@@ -534,6 +583,15 @@
     const r1 = s.return_1y;
     $("#dRet1y").innerHTML = r1 != null ? `1Y: <strong style="color:${r1 >= 0 ? "var(--green)" : "var(--red)"}">${r1 >= 0 ? "+" : ""}${r1.toFixed(1)}%</strong>` : "1Y: —";
     $("#dCoverage").textContent = `Data Coverage: ${fmtNum(s.data_coverage, 0, "%")}`;
+    const fTs = s.last_fetched_at || s.screener_updated_at || s.updated_at;
+    const fm = freshnessMeta(fTs);
+    const dFr = $("#dFreshness");
+    const tipParts = [`Fundamentals: ${fm.full}`];
+    if (s.screener_updated_at) tipParts.push(`Screener upload: ${freshnessMeta(s.screener_updated_at).full}`);
+    if (s.ai_research?.length) tipParts.push(`Latest AI memo: ${freshnessMeta(s.ai_research[0].created_at).full}`);
+    dFr.className = `fresh-pill ${fm.cls}`;
+    dFr.title = tipParts.join(" | ");
+    dFr.innerHTML = `<span class="fresh-dot"></span>Analyzed ${esc(fm.text)}`;
 
     $("#dWatchlistSelect").innerHTML = state.watchlists.map((w) => `<option value="${w.id}">${esc(w.name)}</option>`).join("");
 
@@ -615,7 +673,14 @@
       ${breakdownHtml}
     `;
 
-    // Tab 2: Financials
+    // Tab 2: Chart & Technicals (lazy-load when tab is active)
+    state.chartData = null;
+    $("#dtab-chart").innerHTML = `<div class="muted" style="padding:36px 0;text-align:center;">Click <strong>Chart &amp; Technicals</strong> to load interactive multi-timeframe chart &amp; signals...</div>`;
+    if ($('.dtab[data-dtab="chart"]')?.classList.contains("active")) {
+      loadStockChart(s.symbol, state.chartTf, false);
+    }
+
+    // Tab 3: Financials
     const finRows = s.annual_financials || [];
     const finTable = finRows.length ? `
       <div class="table-wrap">
@@ -648,7 +713,10 @@
       <div class="card"><h4 class="mb-8">Business Profile</h4><p class="muted" style="line-height:1.65">${esc(s.summary || "No business description available.")}</p></div>
     `;
 
-    // Tab 3: AI Research
+    // Tab 3: Dividends & Corporate Actions
+    renderDrawerActionsTab(s);
+
+    // Tab 4: AI Research
     renderDrawerAiTab(s);
 
     // Tab 4: My Notes
@@ -689,6 +757,484 @@
       });
       toast("Notes saved locally", "ok");
     };
+  }
+
+  // ---------- Interactive Technical Chart & Signals Tab ----------
+  async function loadStockChart(symbol, tf = "daily", refresh = false) {
+    state.chartTf = tf;
+    const box = $("#dtab-chart");
+    box.innerHTML = `<div class="muted" style="padding:40px 0;text-align:center;">Loading ${esc(tf.toUpperCase())} chart &amp; technical signals for <strong>${esc(symbol)}</strong>...</div>`;
+    try {
+      const data = await api(`/api/stocks/${encodeURIComponent(symbol)}/chart?tf=${encodeURIComponent(tf)}&refresh=${refresh}`);
+      if (!state.currentStock || state.currentStock.symbol !== symbol) return;
+      state.chartData = data;
+      renderChartTab(data);
+    } catch (err) {
+      box.innerHTML = `<div class="tag tag-flag" style="padding:12px;">Could not load chart: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function sigClass(s) {
+    const v = (s || "").toLowerCase();
+    if (v.includes("bull")) return "sig-bull";
+    if (v.includes("bear")) return "sig-bear";
+    return "sig-neut";
+  }
+
+  function sigArrow(s) {
+    const v = (s || "").toLowerCase();
+    if (v.includes("bull")) return "↑";
+    if (v.includes("bear")) return "↓";
+    return "→";
+  }
+
+  function buildTechSvgs(data) {
+    const candles = data.candles || [];
+    if (candles.length < 2) return `<div class="muted" style="padding:28px 0;text-align:center;">Insufficient price bars for this timeframe.</div>`;
+
+    const W = 760, padL = 56, padR = 14;
+    const plotW = W - padL - padR;
+    const n = candles.length;
+    const xOf = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+    const stepW = plotW / Math.max(1, n);
+    const bodyW = Math.max(1.6, Math.min(8, stepW * 0.62));
+    const ov = state.chartOverlays;
+
+    const H1 = 230, pT = 14, pB = 22;
+    const vals = [];
+    candles.forEach((c) => {
+      vals.push(c.low, c.high);
+      if (ov.sma50 && c.sma50 != null) vals.push(c.sma50);
+      if (ov.sma200 && c.sma200 != null) vals.push(c.sma200);
+      if (ov.ema20 && c.ema20 != null) vals.push(c.ema20);
+      if (ov.bb && c.bb_upper != null) vals.push(c.bb_upper);
+      if (ov.bb && c.bb_lower != null) vals.push(c.bb_lower);
+    });
+    const minP = Math.min(...vals) * 0.985;
+    const maxP = Math.max(...vals) * 1.015;
+    const yP = (v) => pT + (1 - (v - minP) / (maxP - minP || 1)) * (H1 - pT - pB);
+
+    const pGrid = [minP, (minP + maxP) / 2, maxP].map((v) => {
+      const y = yP(v);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="0.7"/>
+        <text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--text-dim)" font-size="10">₹${Math.round(v).toLocaleString("en-IN")}</text>`;
+    }).join("");
+
+    let bbSvg = "";
+    if (ov.bb) {
+      const upPts = [], loPts = [];
+      candles.forEach((c, i) => {
+        if (c.bb_upper != null && c.bb_lower != null) {
+          upPts.push(`${xOf(i).toFixed(1)},${yP(c.bb_upper).toFixed(1)}`);
+          loPts.unshift(`${xOf(i).toFixed(1)},${yP(c.bb_lower).toFixed(1)}`);
+        }
+      });
+      if (upPts.length > 2) {
+        bbSvg = `<polygon points="${upPts.concat(loPts).join(" ")}" fill="rgba(129,140,248,0.10)"/>
+          <polyline points="${upPts.join(" ")}" fill="none" stroke="rgba(129,140,248,0.55)" stroke-width="1" stroke-dasharray="3 3"/>
+          <polyline points="${[...loPts].reverse().join(" ")}" fill="none" stroke="rgba(129,140,248,0.55)" stroke-width="1" stroke-dasharray="3 3"/>`;
+      }
+    }
+
+    const lineFor = (key, color, width = 1.4, dash = "") => {
+      const pts = [];
+      candles.forEach((c, i) => { if (c[key] != null) pts.push(`${xOf(i).toFixed(1)},${yP(c[key]).toFixed(1)}`); });
+      if (pts.length < 2) return "";
+      return `<polyline points="${pts.join(" ")}" fill="none" stroke="${color}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`;
+    };
+
+    let priceBody = "";
+    if (state.chartMode === "candles") {
+      priceBody = candles.map((c, i) => {
+        const cx = xOf(i);
+        const bull = c.close >= c.open;
+        const col = bull ? "var(--green)" : "var(--red)";
+        const yH = yP(c.high), yL = yP(c.low), yO = yP(c.open), yC = yP(c.close);
+        const rectY = Math.min(yO, yC);
+        const rectH = Math.max(1.2, Math.abs(yC - yO));
+        return `<line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1"/>
+          <rect x="${(cx - bodyW / 2).toFixed(1)}" y="${rectY.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${rectH.toFixed(1)}" fill="${col}" rx="0.6"/>`;
+      }).join("");
+    } else {
+      const pts = candles.map((c, i) => `${xOf(i).toFixed(1)},${yP(c.close).toFixed(1)}`).join(" ");
+      const up = candles[n - 1].close >= candles[0].close;
+      const col = up ? "var(--green)" : "var(--red)";
+      const fill = up ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.14)";
+      priceBody = `<polygon points="${padL},${H1 - pB} ${pts} ${W - padR},${H1 - pB}" fill="${fill}"/>
+        <polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2"/>`;
+    }
+
+    const xIdx = [0, Math.floor((n - 1) / 3), Math.floor(((n - 1) * 2) / 3), n - 1];
+    const xTicks = [...new Set(xIdx)].map((i) => {
+      const anchor = i === 0 ? "start" : (i === n - 1 ? "end" : "middle");
+      return `<text x="${xOf(i).toFixed(1)}" y="${H1 - 5}" text-anchor="${anchor}" fill="var(--text-dim)" font-size="10">${esc(candles[i].date)}</text>`;
+    }).join("");
+
+    const hoverTargets = candles.map((c, i) => {
+      const cx = xOf(i);
+      return `<rect class="chart-hit" data-idx="${i}" x="${(cx - stepW / 2).toFixed(1)}" y="${pT}" width="${Math.max(2, stepW).toFixed(1)}" height="${H1 - pT - pB}" fill="transparent"/>`;
+    }).join("");
+
+    const HV = 54;
+    const maxVol = Math.max(1, ...candles.map((c) => c.volume || 0));
+    const volBars = candles.map((c, i) => {
+      const vh = Math.max(1, ((c.volume || 0) / maxVol) * (HV - 8));
+      const col = c.close >= c.open ? "rgba(16,185,129,0.48)" : "rgba(239,68,68,0.48)";
+      return `<rect x="${(xOf(i) - bodyW / 2).toFixed(1)}" y="${(HV - vh - 2).toFixed(1)}" width="${bodyW.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}"/>`;
+    }).join("");
+
+    const HR = 74;
+    const yR = (v) => 6 + (1 - v / 100) * (HR - 14);
+    const rsiPts = candles.map((c, i) => c.rsi != null ? `${xOf(i).toFixed(1)},${yR(c.rsi).toFixed(1)}` : null).filter(Boolean).join(" ");
+    const rsiSvg = `<rect x="${padL}" y="${yR(70).toFixed(1)}" width="${plotW}" height="${(yR(30) - yR(70)).toFixed(1)}" fill="rgba(129,140,248,0.06)"/>
+      <line x1="${padL}" y1="${yR(70).toFixed(1)}" x2="${W - padR}" y2="${yR(70).toFixed(1)}" stroke="rgba(239,68,68,0.45)" stroke-dasharray="3 3" stroke-width="0.9"/>
+      <line x1="${padL}" y1="${yR(50).toFixed(1)}" x2="${W - padR}" y2="${yR(50).toFixed(1)}" stroke="var(--border)" stroke-width="0.7"/>
+      <line x1="${padL}" y1="${yR(30).toFixed(1)}" x2="${W - padR}" y2="${yR(30).toFixed(1)}" stroke="rgba(16,185,129,0.45)" stroke-dasharray="3 3" stroke-width="0.9"/>
+      <text x="${padL - 6}" y="${(yR(70) + 3).toFixed(1)}" text-anchor="end" fill="var(--text-dim)" font-size="9">70</text>
+      <text x="${padL - 6}" y="${(yR(30) + 3).toFixed(1)}" text-anchor="end" fill="var(--text-dim)" font-size="9">30</text>
+      <polyline points="${rsiPts}" fill="none" stroke="var(--indigo)" stroke-width="1.5"/>`;
+
+    const HM = 78;
+    const mVals = [];
+    candles.forEach((c) => {
+      if (c.macd != null) mVals.push(c.macd);
+      if (c.macd_signal != null) mVals.push(c.macd_signal);
+      if (c.macd_hist != null) mVals.push(c.macd_hist);
+    });
+    const mAbs = Math.max(1e-3, ...mVals.map((v) => Math.abs(v))) * 1.15;
+    const yM = (v) => 6 + (1 - (v + mAbs) / (2 * mAbs)) * (HM - 14);
+    const yM0 = yM(0);
+    const mHist = candles.map((c, i) => {
+      if (c.macd_hist == null) return "";
+      const y = yM(c.macd_hist);
+      const top = Math.min(y, yM0);
+      const h = Math.max(1, Math.abs(y - yM0));
+      const col = c.macd_hist >= 0 ? "rgba(16,185,129,0.55)" : "rgba(239,68,68,0.55)";
+      return `<rect x="${(xOf(i) - bodyW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${h.toFixed(1)}" fill="${col}"/>`;
+    }).join("");
+    const mLine = candles.map((c, i) => c.macd != null ? `${xOf(i).toFixed(1)},${yM(c.macd).toFixed(1)}` : null).filter(Boolean).join(" ");
+    const sLine = candles.map((c, i) => c.macd_signal != null ? `${xOf(i).toFixed(1)},${yM(c.macd_signal).toFixed(1)}` : null).filter(Boolean).join(" ");
+
+    return `
+      <div class="chart-hover-bar" id="chartHoverBar">Hover chart to inspect OHLCV, moving averages &amp; RSI</div>
+      <svg id="techMainSvg" viewBox="0 0 ${W} ${H1}" width="100%" height="${H1}">
+        ${pGrid}${bbSvg}${priceBody}
+        ${ov.ema20 ? lineFor("ema20", "#06b6d4", 1.2) : ""}
+        ${ov.sma50 ? lineFor("sma50", "var(--amber)", 1.4) : ""}
+        ${ov.sma200 ? lineFor("sma200", "var(--indigo)", 1.5, "4 3") : ""}
+        <line id="techCrosshair" x1="0" y1="${pT}" x2="0" y2="${H1 - pB}" stroke="var(--text-dim)" stroke-dasharray="3 3" stroke-width="1" visibility="hidden"/>
+        ${xTicks}${hoverTargets}
+      </svg>
+      <div class="subchart-label">Volume</div>
+      <svg viewBox="0 0 ${W} ${HV}" width="100%" height="${HV}">${volBars}</svg>
+      <div class="subchart-label">RSI (14) <span style="color:var(--text-muted);font-weight:400">— Latest: ${candles[n - 1].rsi ?? "—"}</span></div>
+      <svg viewBox="0 0 ${W} ${HR}" width="100%" height="${HR}">${rsiSvg}</svg>
+      <div class="subchart-label">MACD (12, 26, 9) <span style="color:var(--text-muted);font-weight:400">— <span style="color:var(--primary)">MACD</span> · <span style="color:var(--amber)">Signal</span></span></div>
+      <svg viewBox="0 0 ${W} ${HM}" width="100%" height="${HM}">
+        <line x1="${padL}" y1="${yM0.toFixed(1)}" x2="${W - padR}" y2="${yM0.toFixed(1)}" stroke="var(--border-strong)" stroke-width="0.8"/>
+        ${mHist}
+        <polyline points="${mLine}" fill="none" stroke="var(--primary)" stroke-width="1.3"/>
+        <polyline points="${sLine}" fill="none" stroke="var(--amber)" stroke-width="1.2"/>
+      </svg>
+    `;
+  }
+
+  function renderChartTab(data) {
+    const tech = data.technicals || {};
+    const tfs = tech.timeframes || {};
+    const rets = tech.returns || {};
+    const sr = tech.support_resistance || {};
+    const am = freshnessMeta(data.analyzed_at);
+
+    const tfButtons = [
+      ["daily", "Daily (6M)"],
+      ["1y", "1Y Daily"],
+      ["monthly", "Monthly (3Y)"],
+      ["5y", "5Y Weekly"],
+      ["yearly", "Yearly (All)"],
+    ].map(([k, lbl]) => `<button class="tf-btn ${state.chartTf === k ? "active" : ""}" data-tf="${k}">${lbl}</button>`).join("");
+
+    const trendCard = (label, obj) => {
+      const b = obj?.bias || "Neutral";
+      const pct = obj?.pct_change;
+      return `<div class="trend-card">
+        <div class="tl">${label}</div>
+        <div class="tv">
+          <span class="${sigClass(b)}">${sigArrow(b)} ${esc(b)}</span>
+          ${pct != null ? `<small class="${pct >= 0 ? "sig-bull" : "sig-bear"}">${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%</small>` : ""}
+        </div>
+      </div>`;
+    };
+
+    const retBoxes = ["1D", "1W", "1M", "3M", "6M", "1Y", "3Y", "5Y"].map((k) => {
+      const v = rets[k];
+      return `<div class="ret-box">
+        <div class="rl">${k}</div>
+        <div class="rv ${v == null ? "muted" : (v >= 0 ? "sig-bull" : "sig-bear")}">${v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`}</div>
+      </div>`;
+    }).join("");
+
+    const sigRows = (tech.signals || []).map((sig) => `
+      <tr>
+        <td><strong>${esc(sig.indicator)}</strong></td>
+        <td style="font-variant-numeric:tabular-nums">${esc(sig.value)}</td>
+        <td><span class="tag ${sig.signal === "Bullish" ? "tag-good" : (sig.signal === "Bearish" ? "tag-flag" : "tag-warn")}">${sigArrow(sig.signal)} ${esc(sig.signal)}</span></td>
+        <td class="muted">${esc(sig.note)}</td>
+      </tr>
+    `).join("");
+
+    $("#dtab-chart").innerHTML = `
+      <div class="chart-controls">
+        <div class="btn-group">${tfButtons}</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="btn-group">
+            <button class="tf-btn ${state.chartMode === "candles" ? "active" : ""}" data-mode="candles">Candles</button>
+            <button class="tf-btn ${state.chartMode === "line" ? "active" : ""}" data-mode="line">Line</button>
+          </div>
+          <button class="btn btn-sm btn-outline" id="chartRefreshBtn">↻ Refresh</button>
+        </div>
+      </div>
+
+      <div class="overlay-bar">
+        <label><input type="checkbox" data-ov="sma50" ${state.chartOverlays.sma50 ? "checked" : ""}/> <span style="color:var(--amber)">●</span> SMA 50</label>
+        <label><input type="checkbox" data-ov="sma200" ${state.chartOverlays.sma200 ? "checked" : ""}/> <span style="color:var(--indigo)">●</span> SMA 200</label>
+        <label><input type="checkbox" data-ov="ema20" ${state.chartOverlays.ema20 ? "checked" : ""}/> <span style="color:#06b6d4">●</span> EMA 20</label>
+        <label><input type="checkbox" data-ov="bb" ${state.chartOverlays.bb ? "checked" : ""}/> <span style="color:var(--indigo)">◌</span> Bollinger (20,2)</label>
+        <div class="spacer"></div>
+        <span class="fresh-pill ${am.cls}" title="Technical chart computed at ${esc(am.full)}"><span class="fresh-dot"></span>Last analyzed ${esc(am.text)} (${esc(am.full)})</span>
+      </div>
+
+      <div class="trend-grid">
+        <div class="trend-card">
+          <div class="tl">Overall Technical Bias</div>
+          <div class="tv"><span class="${sigClass(tech.overall_bias)}">${esc(tech.overall_bias || "Neutral")}</span><small class="muted">${tech.bullish_count}B · ${tech.neutral_count}N · ${tech.bearish_count}S</small></div>
+        </div>
+        ${trendCard("Daily Trend", tfs.daily)}
+        ${trendCard("Monthly Trend", tfs.monthly)}
+        ${trendCard("Yearly Trend", tfs.yearly)}
+      </div>
+
+      <div class="returns-strip">${retBoxes}</div>
+
+      <div class="chart-stack mb-16">${buildTechSvgs(data)}</div>
+
+      <div class="metrics-grid mb-16">
+        <div class="metric-box"><div class="ml">60D Support</div><div class="mv" style="color:var(--green)">${fmtInr(sr.support_60d, 1)}</div></div>
+        <div class="metric-box"><div class="ml">60D Resistance</div><div class="mv" style="color:var(--red)">${fmtInr(sr.resistance_60d, 1)}</div></div>
+        <div class="metric-box"><div class="ml">52W Low</div><div class="mv">${fmtInr(sr.low_52w, 1)}</div></div>
+        <div class="metric-box"><div class="ml">52W High</div><div class="mv">${fmtInr(sr.high_52w, 1)}</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h4>Technical Indicators &amp; Signals (Daily Basis)</h4><span class="muted" style="font-size:11.5px">${esc(data.timeframe_label)} · ${data.candle_count} bars</span></div>
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>Indicator</th><th>Value</th><th>Signal</th><th>Interpretation</th></tr></thead>
+            <tbody>${sigRows || `<tr><td colspan="4" class="muted">No signals available.</td></tr>`}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $$("#dtab-chart [data-tf]").forEach((b) => b.onclick = () => loadStockChart(data.symbol, b.dataset.tf, false));
+    $$("#dtab-chart [data-mode]").forEach((b) => b.onclick = () => { state.chartMode = b.dataset.mode; renderChartTab(data); });
+    $$("#dtab-chart [data-ov]").forEach((cb) => cb.onchange = () => { state.chartOverlays[cb.dataset.ov] = cb.checked; renderChartTab(data); });
+    $("#chartRefreshBtn").onclick = () => loadStockChart(data.symbol, state.chartTf, true);
+
+    const hoverBar = $("#chartHoverBar");
+    const cross = $("#techCrosshair");
+    $$("#dtab-chart .chart-hit").forEach((rect) => {
+      rect.addEventListener("mouseenter", () => {
+        const idx = Number(rect.dataset.idx);
+        const c = data.candles[idx];
+        if (!c || !hoverBar) return;
+        const cx = Number(rect.getAttribute("x")) + Number(rect.getAttribute("width")) / 2;
+        if (cross) { cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible"); }
+        const chg = c.open ? ((c.close - c.open) / c.open * 100) : 0;
+        hoverBar.innerHTML = `<strong>${esc(c.date)}</strong>
+          <span>O: ₹${c.open}</span><span>H: ₹${c.high}</span><span>L: ₹${c.low}</span>
+          <span style="color:${chg >= 0 ? "var(--green)" : "var(--red)"}"><strong>C: ₹${c.close} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></span>
+          <span>Vol: ${Number(c.volume || 0).toLocaleString("en-IN")}</span>
+          ${c.sma50 != null ? `<span style="color:var(--amber)">SMA50: ₹${c.sma50}</span>` : ""}
+          ${c.sma200 != null ? `<span style="color:var(--indigo)">SMA200: ₹${c.sma200}</span>` : ""}
+          ${c.rsi != null ? `<span>RSI: ${c.rsi}</span>` : ""}`;
+      });
+    });
+    const mainSvg = $("#techMainSvg");
+    if (mainSvg && cross) {
+      mainSvg.addEventListener("mouseleave", () => cross.setAttribute("visibility", "hidden"));
+    }
+  }
+
+  function caBadgeClass(cat) {
+    const c = (cat || "").toLowerCase();
+    if (c.includes("bonus") && !c.includes("split / bonus")) return "tag-good";
+    if (c.includes("split")) return "tag-info";
+    if (c.includes("demerger") || c.includes("right")) return "tag-warn";
+    if (c.includes("buyback")) return "tag-good";
+    return "tag-info";
+  }
+
+  function svgDividendChart(annual) {
+    if (!annual || !annual.length) {
+      return `<div class="muted" style="padding:28px 0;text-align:center;">No dividend history recorded yet. Click <strong>↻ Refresh</strong> in the header to load NSE + Yahoo Finance data.</div>`;
+    }
+    const W = 720, H = 190, padL = 48, padR = 16, padT = 20, padB = 26;
+    const maxV = Math.max(1, ...annual.map((r) => Number(r.dividend) || 0)) * 1.18;
+    const yOf = (v) => padT + (1 - v / maxV) * (H - padT - padB);
+    const yZero = yOf(0);
+    const step = (W - padL - padR) / annual.length;
+    const barW = Math.min(34, step * 0.62);
+
+    const bars = annual.map((r, i) => {
+      const val = Number(r.dividend) || 0;
+      const cx = padL + i * step + step / 2;
+      const y = yOf(val);
+      const h = Math.max(2, yZero - y);
+      return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="var(--green)" opacity="0.88"><title>${esc(r.year)}: ₹${val.toFixed(2)}/share</title></rect>
+        <text x="${cx.toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="var(--text)" font-size="10" font-weight="600">₹${val.toFixed(val >= 10 ? 0 : 1)}</text>
+        <text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">${esc(r.year)}</text>`;
+    }).join("");
+
+    const ticks = [0, maxV / 2, maxV].map((v) => {
+      const y = yOf(v);
+      return `<text x="${padL - 6}" y="${y + 3}" text-anchor="end" fill="var(--text-dim)" font-size="10">₹${Math.round(v)}</text>
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--border)" stroke-width="0.7"/>`;
+    }).join("");
+
+    return `<svg viewBox="0 0 ${W} ${H}" width="100%" height="190">${ticks}${bars}</svg>`;
+  }
+
+  function renderDrawerActionsTab(s) {
+    const dh = s.dividend_history || {};
+    const annual = dh.annual || [];
+    const payouts = dh.payouts || [];
+    const actions = s.corporate_actions || [];
+    const mult = dh.cumulative_split_bonus_multiplier || 1;
+
+    const actionsHtml = actions.length ? `
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead><tr><th>Ex-Date</th><th>Type</th><th>Ratio / Detail</th><th>Description</th><th>Source</th></tr></thead>
+          <tbody>
+            ${actions.map((a) => `
+              <tr>
+                <td style="white-space:nowrap">${esc(a.date || "—")}</td>
+                <td><span class="tag ${caBadgeClass(a.category)}">${esc(a.category)}</span></td>
+                <td><strong>${esc(a.detail || (a.multiplier ? `${a.multiplier}x` : "—"))}</strong></td>
+                <td class="muted">${esc(a.subject || "")}</td>
+                <td><span class="badge-exchange">${esc(a.source || "—")}</span></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="muted" style="padding:12px 0;">No bonus shares, stock splits, demergers, buybacks, or rights issues found (or click <strong>↻ Refresh</strong> to fetch official NSE corporate actions).</div>`;
+
+    const payoutsHtml = payouts.length ? `
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead><tr><th>Ex-Date</th><th class="num">Amount (₹/sh)</th><th>Type</th><th>Subject</th><th>Source</th></tr></thead>
+          <tbody>
+            ${payouts.map((p) => `
+              <tr>
+                <td style="white-space:nowrap">${esc(p.date || "—")}</td>
+                <td class="num"><strong>₹${fmtNum(p.amount, 2)}</strong></td>
+                <td><span class="tag tag-good">${esc(p.subtype || "Dividend")}</span></td>
+                <td class="muted">${esc(p.subject || "")}</td>
+                <td><span class="badge-exchange">${esc(p.source || "")}</span></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="muted" style="padding:12px 0;">No historical dividend payouts recorded.</div>`;
+
+    $("#dtab-actions").innerHTML = `
+      <div class="metrics-grid mb-16">
+        <div class="metric-box"><div class="ml">Dividend Yield</div><div class="mv" style="color:var(--green)">${fmtNum(s.dividend_yield, 2, "%")}</div></div>
+        <div class="metric-box"><div class="ml">5Y Avg Yield</div><div class="mv">${fmtNum(s.dividend_yield_5y_avg, 2, "%")}</div></div>
+        <div class="metric-box"><div class="ml">Annual Payout</div><div class="mv">${s.dividend_rate != null ? fmtInr(s.dividend_rate, 2) : "—"}</div></div>
+        <div class="metric-box"><div class="ml">Payout Ratio</div><div class="mv">${fmtNum(s.payout_ratio, 1, "%")}</div></div>
+        <div class="metric-box"><div class="ml">Dividend Streak</div><div class="mv">${s.dividend_streak_years ? `${s.dividend_streak_years} yrs` : "—"}</div></div>
+        <div class="metric-box"><div class="ml">5Y Div Growth</div><div class="mv">${fmtNum(s.dividend_growth_5y, 1, "%")}</div></div>
+        <div class="metric-box"><div class="ml">Ex-Dividend Date</div><div class="mv" style="font-size:13px">${esc(s.ex_dividend_date || "—")}</div></div>
+        <div class="metric-box"><div class="ml">Face Value</div><div class="mv">${s.face_value != null ? `₹${s.face_value}` : "—"}</div></div>
+      </div>
+
+      ${mult > 1 ? `<div class="card mb-16" style="padding:10px 14px;border-left:3px solid var(--indigo);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <span><strong>Long-Term Share Multiplier:</strong> 1 historical share became <strong style="color:var(--indigo)">${mult.toLocaleString("en-IN")} shares</strong> via splits &amp; bonuses</span>
+        <span class="muted" style="font-size:12px">Last action: ${esc(s.last_split_factor || "—")} (${esc(s.last_split_date || "—")})</span>
+      </div>` : ""}
+
+      <div class="card mb-16">
+        <div class="card-header"><h4>Annual Dividend Per Share (₹, split-adjusted)</h4><span class="muted" style="font-size:11.5px">${dh.total_payouts_recorded || 0} payouts recorded</span></div>
+        ${svgDividendChart(annual)}
+      </div>
+
+      <div class="card mb-16">
+        <div class="card-header"><h4>Bonus Shares, Stock Splits, Demergers, Buybacks &amp; Rights</h4><span class="muted" style="font-size:11.5px">${actions.length} events</span></div>
+        ${actionsHtml}
+        <div class="muted" style="font-size:11px;margin-top:8px;">Note: Official <strong>NSE</strong> corporate actions distinguish Bonus vs Stock Split vs Demerger. Older pre-NSE history from <strong>yfinance</strong> lumps splits &amp; bonuses together (shown as <em>Split / Bonus (yf)</em>).</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h4>Recent Dividend Payout History</h4></div>
+        ${payoutsHtml}
+      </div>
+    `;
+  }
+
+  let caCategoryFilter = "";
+  async function loadCorporateActions(cat = caCategoryFilter) {
+    caCategoryFilter = cat;
+    try {
+      const qs = cat ? `?category=${encodeURIComponent(cat)}` : "";
+      const data = await api(`/api/corporate-actions${qs}`);
+      $("#caKpiBonus").textContent = data.counts.bonus || 0;
+      $("#caKpiSplit").textContent = data.counts.split || 0;
+      $("#caKpiDemerger").textContent = data.counts.demerger || 0;
+      $("#caKpiOther").textContent = (data.counts.buyback || 0) + (data.counts.rights || 0);
+      $("#caKpiDivPayers").textContent = (data.dividend_leaders || []).length;
+
+      const dBody = $("#caDivTable tbody");
+      if (!(data.dividend_leaders || []).length) {
+        dBody.innerHTML = `<tr><td colspan="10" class="muted" style="text-align:center;padding:24px;">No dividend data cached yet. Click <strong>↻ Refresh All Tracked Stocks</strong> above to populate NSE + yfinance corporate actions.</td></tr>`;
+      } else {
+        dBody.innerHTML = data.dividend_leaders.map((s) => `
+          <tr onclick="openStock('${esc(s.symbol)}')">
+            <td><div class="sym-cell"><span class="sym-code">${esc(s.symbol)}</span><span class="sym-name">${esc(s.name)}</span></div></td>
+            <td class="num">${fmtInr(s.cmp)}</td>
+            <td class="num"><strong style="color:var(--green)">${fmtNum(s.dividend_yield, 2, "%")}</strong></td>
+            <td class="num">${fmtNum(s.dividend_yield_5y_avg, 2, "%")}</td>
+            <td class="num">${s.dividend_rate != null ? fmtInr(s.dividend_rate, 2) : "—"}</td>
+            <td class="num">${fmtNum(s.payout_ratio, 1, "%")}</td>
+            <td class="num">${s.dividend_streak_years ? `${s.dividend_streak_years}y` : "—"}</td>
+            <td class="num">${fmtNum(s.dividend_growth_5y, 1, "%")}</td>
+            <td class="muted">${esc(s.ex_dividend_date || "—")}</td>
+            <td class="muted">${s.last_split_factor ? `${esc(s.last_split_factor)} (${esc((s.last_split_date || "").slice(0, 4))})` : "—"}</td>
+          </tr>
+        `).join("");
+      }
+
+      const eBody = $("#caEventsTable tbody");
+      if (!(data.events || []).length) {
+        eBody.innerHTML = `<tr><td colspan="6" class="muted" style="text-align:center;padding:24px;">No matching corporate actions found. Click <strong>↻ Refresh All Tracked Stocks</strong> to load live NSE data.</td></tr>`;
+      } else {
+        eBody.innerHTML = data.events.map((e) => `
+          <tr onclick="openStock('${esc(e.symbol)}')">
+            <td style="white-space:nowrap">${esc(e.date || "—")}</td>
+            <td><strong>${esc(e.symbol)}</strong></td>
+            <td><span class="tag ${caBadgeClass(e.category)}">${esc(e.category)}</span></td>
+            <td><strong>${esc(e.detail || (e.multiplier ? `${e.multiplier}x` : "—"))}</strong></td>
+            <td class="muted">${esc(e.subject || "")}</td>
+            <td><span class="badge-exchange">${esc(e.source || "")}</span></td>
+          </tr>
+        `).join("");
+      }
+    } catch (err) {
+      toast(`Corporate actions error: ${err.message}`, "err");
+    }
   }
 
   function renderDrawerAiTab(s) {
@@ -858,6 +1404,7 @@
         toast(`Scan finished: ${s.succeeded} succeeded, ${s.failed} failed`, s.failed > 0 && s.succeeded === 0 ? "err" : "ok");
         if (state.view === "overview") loadOverview();
         if (state.view === "screener") loadScreener();
+        if (state.view === "corporate-actions") loadCorporateActions();
       }
     }
   }
@@ -1079,6 +1626,9 @@
         $$(".dtab-panel").forEach((p) => p.classList.toggle("active", p.id === `dtab-${t.dataset.dtab}`));
         const db = $(".drawer-body");
         if (db) db.scrollTop = 0;
+        if (t.dataset.dtab === "chart" && state.currentStock && !state.chartData) {
+          loadStockChart(state.currentStock.symbol, state.chartTf, false);
+        }
       });
     });
     $("#dRefreshBtn").addEventListener("click", async () => {
@@ -1143,6 +1693,23 @@
     dz.addEventListener("drop", (e) => {
       e.preventDefault(); dz.classList.remove("dragover");
       if (e.dataTransfer.files[0]) uploadScreenerFile(e.dataTransfer.files[0]);
+    });
+
+    // Corporate Actions view
+    $$(".chip-ca").forEach((c) => c.addEventListener("click", () => {
+      $$(".chip-ca").forEach((x) => x.classList.toggle("active", x === c));
+      loadCorporateActions(c.dataset.cat);
+    }));
+    $("#caRefreshAllBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/corporate-actions/refresh-all", { method: "POST" });
+        if (!res.started) return toast(res.reason || "Scan already running", "info");
+        toast(`Refreshing dividends & corporate actions for ${res.total} stocks...`, "ok");
+        state.wasScanning = true;
+        ensureScanPolling();
+      } catch (err) {
+        toast(err.message, "err");
+      }
     });
 
     // AI Hub

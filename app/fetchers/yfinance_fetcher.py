@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import math
+from datetime import datetime, timezone
 from typing import Any
 
 import pandas as pd
 import yfinance as yf
 
 from app.config import is_financial_sector
+from app.fetchers.corporate_actions import fetch_nse_corporate_actions, merge_corporate_actions
 
 logger = logging.getLogger(__name__)
 
@@ -367,11 +369,15 @@ def fetch_stock_yfinance(symbol: str, exchange: str = "NSE", universe_name: str 
     de_raw = _num(info.get("debtToEquity"))
     debt_to_equity = _round(de_raw / 100.0, 2) if de_raw is not None else None
 
+    div_rate = _round(_num(info.get("dividendRate")), 2)
     div_yield_raw = _num(info.get("dividendYield"))
     dividend_yield = None
-    if div_yield_raw is not None:
-        # yfinance sometimes returns percent (e.g. 1.25) or decimal (0.0125) depending on version/ticker
-        dividend_yield = round(div_yield_raw, 2) if div_yield_raw > 0.25 else round(div_yield_raw * 100.0, 2)
+    if div_rate is not None and div_rate > 0 and cmp_val and cmp_val > 0:
+        # Mathematically exact annual dividend yield (avoids yfinance decimal vs percent ambiguity)
+        dividend_yield = round((div_rate / cmp_val) * 100.0, 2)
+    elif div_yield_raw is not None:
+        # yfinance >= 0.2.50 reports dividendYield directly as percentage (e.g. 0.49 = 0.49%, 4.8 = 4.8%)
+        dividend_yield = round(div_yield_raw, 2)
 
     pct_from_52w = None
     if cmp_val and week_52_high and week_52_high > 0:
@@ -408,6 +414,51 @@ def fetch_stock_yfinance(symbol: str, exchange: str = "NSE", universe_name: str 
         pat_yoy = derived.get("profit_growth_yoy")
 
     peg = _round(_num(info.get("pegRatio")) or _num(info.get("trailingPegRatio")), 2)
+
+    # Dividends, Stock Splits, Bonus Shares & Official NSE Corporate Actions
+    ex_div_ts = _num(info.get("exDividendDate"))
+    ex_div_date = (
+        datetime.fromtimestamp(ex_div_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        if ex_div_ts and ex_div_ts > 0
+        else None
+    )
+    last_split_ts = _num(info.get("lastSplitDate"))
+    last_split_date = (
+        datetime.fromtimestamp(last_split_ts, tz=timezone.utc).strftime("%Y-%m-%d")
+        if last_split_ts and last_split_ts > 0
+        else None
+    )
+    last_split_factor = info.get("lastSplitFactor") or None
+    payout_ratio = _to_pct(info.get("payoutRatio"))
+    div_y_5y = _round(_num(info.get("fiveYearAvgDividendYield")), 2)
+    last_div_val = _round(_num(info.get("lastDividendValue")), 2)
+
+    yf_divs: list[tuple[str, float]] = []
+    yf_splits: list[tuple[str, float]] = []
+    try:
+        divs_s = ticker_obj.dividends
+        if divs_s is not None and not divs_s.empty:
+            for dt, val in divs_s.items():
+                v = _num(val)
+                if v is not None and v > 0:
+                    yf_divs.append((dt.strftime("%Y-%m-%d"), v))
+    except Exception as exc:
+        logger.debug("dividends fetch failed for %s: %s", clean_sym, exc)
+    try:
+        splits_s = ticker_obj.splits
+        if splits_s is not None and not splits_s.empty:
+            for dt, val in splits_s.items():
+                v = _num(val)
+                if v is not None and v > 0:
+                    yf_splits.append((dt.strftime("%Y-%m-%d"), v))
+    except Exception as exc:
+        logger.debug("splits fetch failed for %s: %s", clean_sym, exc)
+
+    nse_actions = fetch_nse_corporate_actions(clean_sym) if used_exchange == "NSE" else []
+    ca_bundle = merge_corporate_actions(nse_actions, yf_splits, yf_divs)
+
+    if not dividend_yield and div_rate and cmp_val and cmp_val > 0:
+        dividend_yield = round((div_rate / cmp_val) * 100.0, 2)
 
     record: dict[str, Any] = {
         "symbol": clean_sym,
@@ -473,6 +524,21 @@ def fetch_stock_yfinance(symbol: str, exchange: str = "NSE", universe_name: str 
         "ebitda_ttm_cr": _round(ebitda_ttm_raw / CRORE, 1) if ebitda_ttm_raw is not None else derived.get("ebitda_ttm_cr"),
         "eps_ttm": _round(_num(info.get("trailingEps")), 2),
         "book_value": _round(_num(info.get("bookValue")), 2),
+        "face_value": ca_bundle.get("face_value"),
+
+        "dividend_rate": div_rate,
+        "dividend_yield_5y_avg": div_y_5y,
+        "payout_ratio": payout_ratio,
+        "ex_dividend_date": ex_div_date,
+        "last_dividend_value": last_div_val,
+        "dividend_growth_5y": ca_bundle.get("dividend_growth_5y"),
+        "dividend_streak_years": ca_bundle.get("dividend_streak_years"),
+        "last_split_factor": last_split_factor,
+        "last_split_date": last_split_date,
+        "bonus_count": ca_bundle.get("bonus_count", 0),
+        "split_count": ca_bundle.get("split_count", 0),
+        "corporate_actions_json": json.dumps(ca_bundle.get("corporate_actions", [])),
+        "dividend_history_json": json.dumps(ca_bundle.get("dividend_history", {})),
 
         "annual_financials_json": json.dumps(annual_rows),
         "price_history_json": json.dumps(price_history),
