@@ -1,0 +1,19 @@
+{
+  "name": "compounder-in-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Capacitor Android shell for India Equity Compounder (personal use)",
+  "scripts": {
+    "cap:add:android": "npx cap add android",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/status-bar": "^6.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0"
+  }
+}

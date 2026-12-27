@@ -6,7 +6,8 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from app.config import DB_PATH, DEFAULT_AI_SETTINGS, DEFAULT_WEIGHTS
+from app.config import DB_PATH, DEFAULT_AI_SETTINGS, DEFAULT_SCHEDULER_SETTINGS, DEFAULT_WEIGHTS, UPLOAD_DIR
+from app.security import decrypt_secret, encrypt_secret
 
 _local = threading.local()
 _write_lock = threading.Lock()
@@ -223,6 +224,20 @@ def init_db() -> None:
                 finished_at TEXT,
                 status TEXT
             );
+
+            CREATE TABLE IF NOT EXISTS scheduler_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                trigger_type TEXT NOT NULL,
+                slot_label TEXT,
+                target TEXT,
+                total_symbols INTEGER DEFAULT 0,
+                succeeded INTEGER DEFAULT 0,
+                failed INTEGER DEFAULT 0,
+                status TEXT NOT NULL,
+                message TEXT DEFAULT '',
+                started_at TEXT,
+                finished_at TEXT
+            );
             """
         )
 
@@ -263,6 +278,10 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
             ("ai", json.dumps(DEFAULT_AI_SETTINGS), utc_now_iso()),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+            ("scheduler", json.dumps(DEFAULT_SCHEDULER_SETTINGS), utc_now_iso()),
         )
         conn.commit()
 
@@ -312,7 +331,120 @@ def get_ai_settings() -> dict[str, Any]:
     merged = dict(DEFAULT_AI_SETTINGS)
     if isinstance(s, dict):
         merged.update({k: v for k, v in s.items() if k in merged})
+    for k in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
+        merged[k] = decrypt_secret(merged.get(k))
     return merged
+
+
+def save_ai_settings(settings_dict: dict[str, Any]) -> None:
+    to_save = dict(settings_dict)
+    for k in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
+        to_save[k] = encrypt_secret(to_save.get(k))
+    set_setting("ai", to_save)
+
+
+def get_scheduler_settings() -> dict[str, Any]:
+    s = get_setting("scheduler", DEFAULT_SCHEDULER_SETTINGS)
+    merged = dict(DEFAULT_SCHEDULER_SETTINGS)
+    if isinstance(s, dict):
+        merged.update({k: v for k, v in s.items() if k in merged})
+    merged["hook_token"] = decrypt_secret(merged.get("hook_token"))
+    return merged
+
+
+def save_scheduler_settings(settings_dict: dict[str, Any]) -> None:
+    to_save = dict(settings_dict)
+    to_save["hook_token"] = encrypt_secret(to_save.get("hook_token"))
+    set_setting("scheduler", to_save)
+
+
+def delete_all_user_data() -> dict[str, Any]:
+    """Delete user-created personal data (watchlists, notes, AI memos, uploaded files, stored API keys)."""
+    with _write_lock:
+        conn = get_conn()
+        counts = {
+            "watchlist_items": conn.execute("SELECT COUNT(*) FROM watchlist_items").fetchone()[0],
+            "watchlists": conn.execute("SELECT COUNT(*) FROM watchlists").fetchone()[0],
+            "user_notes": conn.execute("SELECT COUNT(*) FROM user_notes").fetchone()[0],
+            "ai_research": conn.execute("SELECT COUNT(*) FROM ai_research").fetchone()[0],
+            "import_logs": conn.execute("SELECT COUNT(*) FROM import_logs").fetchone()[0],
+        }
+        conn.executescript(
+            """
+            DELETE FROM watchlist_items;
+            DELETE FROM watchlists;
+            DELETE FROM user_notes;
+            DELETE FROM ai_research;
+            DELETE FROM import_logs;
+            """
+        )
+        conn.commit()
+
+    # Clear stored API keys & hook token
+    clean_ai = dict(DEFAULT_AI_SETTINGS)
+    for k in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
+        clean_ai[k] = ""
+    set_setting("ai", clean_ai)
+
+    clean_sched = get_scheduler_settings()
+    clean_sched["hook_token"] = ""
+    save_scheduler_settings(clean_sched)
+
+    # Remove uploaded Screener files
+    files_removed = 0
+    if UPLOAD_DIR.exists():
+        for p in UPLOAD_DIR.iterdir():
+            if p.is_file():
+                try:
+                    p.unlink()
+                    files_removed += 1
+                except Exception:
+                    pass
+    counts["uploaded_files"] = files_removed
+    return counts
+
+
+def create_scheduler_log(trigger_type: str, slot_label: str, target: str, total_symbols: int = 0, status: str = "running", message: str = "") -> int:
+    with _write_lock:
+        conn = get_conn()
+        cur = conn.execute(
+            """
+            INSERT INTO scheduler_logs (trigger_type, slot_label, target, total_symbols, status, message, started_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (trigger_type, slot_label, target, total_symbols, status, message, utc_now_iso()),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def finish_scheduler_log(log_id: int, succeeded: int, failed: int, status: str, message: str = "", total_symbols: int | None = None) -> None:
+    with _write_lock:
+        conn = get_conn()
+        if total_symbols is not None:
+            conn.execute(
+                """
+                UPDATE scheduler_logs
+                SET total_symbols = ?, succeeded = ?, failed = ?, status = ?, message = ?, finished_at = ?
+                WHERE id = ?
+                """,
+                (total_symbols, succeeded, failed, status, message, utc_now_iso(), log_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE scheduler_logs
+                SET succeeded = ?, failed = ?, status = ?, message = ?, finished_at = ?
+                WHERE id = ?
+                """,
+                (succeeded, failed, status, message, utc_now_iso(), log_id),
+            )
+        conn.commit()
+
+
+def get_scheduler_logs(limit: int = 25) -> list[dict[str, Any]]:
+    rows = get_conn().execute("SELECT * FROM scheduler_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def _safe_json_loads(val: Any, fallback: Any) -> Any:

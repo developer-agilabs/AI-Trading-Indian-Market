@@ -5,16 +5,18 @@ import io
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai_research import build_research_prompt, run_ai_research
-from app.config import APP_NAME, APP_VERSION, DEFAULT_WEIGHTS, STATIC_DIR, UPLOAD_DIR
+from app.config import APP_ENV, APP_NAME, APP_VERSION, CORS_ORIGINS, DEFAULT_WEIGHTS, STATIC_DIR, UPLOAD_DIR
 from app.db import (
     add_to_watchlist,
     create_watchlist,
+    delete_all_user_data,
     delete_stock,
     delete_watchlist,
     get_ai_research_for_symbol,
@@ -32,15 +34,31 @@ from app.db import (
     init_db,
     log_import,
     remove_from_watchlist,
+    save_ai_settings,
+    save_scheduler_settings,
     save_user_note,
     set_setting,
     upsert_stock,
     utc_now_iso,
 )
+from app.security import (
+    MAX_UPLOAD_BYTES,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_SEC,
+    check_login_rate_limit,
+    create_session_token,
+    is_auth_enabled,
+    mask_secret,
+    reset_login_rate_limit,
+    sanitize_upload_filename,
+    verify_credentials,
+    verify_session_token,
+)
 from app.fetchers.screener_importer import parse_screener_file
 from app.fetchers.technicals import fetch_stock_chart_and_technicals
 from app.fetchers.yfinance_fetcher import fetch_stock_yfinance
 from app.scanner import rescore_all_stocks, scan_manager
+from app.scheduler import normalize_scheduler_config, refresh_scheduler
 from app.scoring import score_stock
 from app.universe import fetch_universe
 
@@ -48,10 +66,65 @@ from app.universe import fetch_universe
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    refresh_scheduler.start()
     yield
+    refresh_scheduler.stop()
 
 
-app = FastAPI(title=APP_NAME, version=APP_VERSION, lifespan=lifespan)
+_IS_PROD = APP_ENV == "production"
+app = FastAPI(
+    title=APP_NAME,
+    version=APP_VERSION,
+    lifespan=lifespan,
+    docs_url=None if _IS_PROD else "/docs",
+    redoc_url=None if _IS_PROD else "/redoc",
+    openapi_url=None if _IS_PROD else "/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Hook-Token"],
+)
+
+_PUBLIC_PATHS = {
+    "/",
+    "/privacy",
+    "/offline.html",
+    "/manifest.json",
+    "/sw.js",
+    "/api/health",
+    "/api/auth/status",
+    "/api/auth/login",
+    "/api/auth/logout",
+}
+
+
+@app.middleware("http")
+async def security_and_auth_middleware(request: Request, call_next):
+    path = request.url.path
+
+    # Optional authentication enforcement for remote/mobile hosting
+    if is_auth_enabled() and path.startswith("/api/") and path not in _PUBLIC_PATHS and path != "/api/scheduler/run":
+        if request.method != "OPTIONS":
+            token = request.cookies.get(SESSION_COOKIE_NAME)
+            auth_hdr = request.headers.get("Authorization", "")
+            if not token and auth_hdr.lower().startswith("bearer "):
+                token = auth_hdr[7:].strip()
+            user = verify_session_token(token)
+            if not user:
+                return JSONResponse(status_code=401, content={"detail": "Authentication required."})
+
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if _IS_PROD:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 # ---------- Pydantic Models ----------
@@ -102,6 +175,82 @@ class UserNoteUpdate(BaseModel):
 
 class AIResearchRequest(BaseModel):
     provider: str | None = None
+
+
+class SchedulerConfigUpdate(BaseModel):
+    enabled: bool = True
+    intraday_enabled: bool = True
+    intraday_times: list[str] = Field(default_factory=lambda: ["10:00", "12:00", "15:00"])
+    daily_enabled: bool = True
+    daily_time: str = "16:00"
+    daily_market_days_only: bool = False
+    target: str = "tracked"
+    clear_chart_cache: bool = True
+    hook_token: str | None = None
+    holidays: list[str] | None = None
+
+
+class SchedulerRunRequest(BaseModel):
+    target: str | None = None
+    label: str | None = None
+
+
+class LoginRequest(BaseModel):
+    username: str = "admin"
+    password: str
+
+
+class DeleteDataRequest(BaseModel):
+    confirm: str
+
+
+# ---------- Auth & Privacy Compliance ----------
+
+@app.get("/api/auth/status")
+def api_auth_status(request: Request) -> dict[str, Any]:
+    if not is_auth_enabled():
+        return {"auth_enabled": False, "authenticated": True, "user": "local"}
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    auth_hdr = request.headers.get("Authorization", "")
+    if not token and auth_hdr.lower().startswith("bearer "):
+        token = auth_hdr[7:].strip()
+    user = verify_session_token(token)
+    return {"auth_enabled": True, "authenticated": bool(user), "user": user}
+
+
+@app.post("/api/auth/login")
+def api_auth_login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    client_ip = request.client.host if request.client else "unknown"
+    if not check_login_rate_limit(client_ip):
+        raise HTTPException(status_code=429, detail="Too many login attempts. Please wait 5 minutes.")
+    if not verify_credentials(payload.username, payload.password):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    reset_login_rate_limit(client_ip)
+    token = create_session_token(payload.username.strip() or "admin")
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
+    return {"authenticated": True, "user": payload.username.strip() or "admin", "token": token}
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(response: Response) -> dict[str, Any]:
+    response.delete_cookie(SESSION_COOKIE_NAME)
+    return {"authenticated": False}
+
+
+@app.post("/api/privacy/delete-data")
+def api_delete_user_data(payload: DeleteDataRequest) -> dict[str, Any]:
+    if payload.confirm.strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail="Please confirm by sending {\"confirm\": \"DELETE\"}.")
+    removed = delete_all_user_data()
+    return {"deleted": True, "removed": removed}
 
 
 # ---------- Health & Overview ----------
@@ -185,6 +334,12 @@ def api_overview() -> dict[str, Any]:
         "sectors": get_sectors(),
         "ai_provider": ai_cfg.get("provider", "none"),
         "ai_configured": ai_cfg.get("provider", "none") != "none",
+        "scheduler": {
+            "enabled": refresh_scheduler.get_status()["config"].get("enabled", True),
+            "market_status_label": refresh_scheduler.get_status()["market_status_label"],
+            "is_market_open_now": refresh_scheduler.get_status()["is_market_open_now"],
+            "next_run": refresh_scheduler.get_status()["next_run"],
+        },
         "scan_status": scan_manager.get_status(),
         "scan_history": get_scan_history(5),
         "watchlists_count": len(get_watchlists()),
@@ -508,6 +663,38 @@ def api_scan_status() -> dict[str, Any]:
     return scan_manager.get_status()
 
 
+# ---------- Scheduler & On-Demand Refresh Hook ----------
+
+@app.get("/api/scheduler/status")
+def api_scheduler_status() -> dict[str, Any]:
+    return refresh_scheduler.get_status()
+
+
+@app.put("/api/scheduler/config")
+def api_scheduler_config(payload: SchedulerConfigUpdate) -> dict[str, Any]:
+    cfg = normalize_scheduler_config(payload.model_dump(exclude_none=False))
+    save_scheduler_settings(cfg)
+    return refresh_scheduler.get_status()
+
+
+@app.post("/api/scheduler/run")
+def api_scheduler_run(
+    payload: SchedulerRunRequest | None = None,
+    x_hook_token: str | None = Header(default=None, alias="X-Hook-Token"),
+) -> dict[str, Any]:
+    cfg = refresh_scheduler.get_status()["config"]
+    if cfg.get("hook_token_set"):
+        from app.db import get_scheduler_settings
+        expected = (get_scheduler_settings().get("hook_token") or "").strip()
+        if expected and (x_hook_token or "").strip() != expected:
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Hook-Token header.")
+    return refresh_scheduler.trigger_refresh(
+        trigger_type="on_demand",
+        slot_label=payload.label if payload and payload.label else None,
+        target_override=payload.target if payload and payload.target else None,
+    )
+
+
 @app.get("/api/universes")
 def api_universes() -> dict[str, Any]:
     return {
@@ -536,14 +723,22 @@ async def api_upload_screener(
     file: UploadFile = File(...),
     enrich: bool = Query(default=False),
 ) -> dict[str, Any]:
-    content = await file.read()
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    filename = file.filename or "screener_upload.csv"
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File too large. Maximum allowed upload size is 10 MB.")
 
-    # Save copy to uploads folder
-    safe_name = f"{utc_now_iso().replace(':', '-')}_{filename}"
-    (UPLOAD_DIR / safe_name).write_bytes(content)
+    try:
+        filename, safe_disk_name = sanitize_upload_filename(file.filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    # Save copy safely inside UPLOAD_DIR (immune to path traversal)
+    target_path = (UPLOAD_DIR / safe_disk_name).resolve()
+    if UPLOAD_DIR.resolve() not in target_path.parents:
+        raise HTTPException(status_code=400, detail="Invalid upload filename.")
+    target_path.write_bytes(content)
 
     try:
         fmt, records, meta = parse_screener_file(content, filename)
@@ -660,7 +855,7 @@ def api_get_settings() -> dict[str, Any]:
     for k in ("gemini_api_key", "openai_api_key", "anthropic_api_key"):
         v = ai.get(k) or ""
         masked_ai[f"{k}_set"] = bool(v)
-        masked_ai[k] = f"••••{v[-4:]}" if len(v) >= 6 else ("••••" if v else "")
+        masked_ai[k] = mask_secret(v)
     return {
         "weights": get_weights(),
         "default_weights": DEFAULT_WEIGHTS,
@@ -696,11 +891,11 @@ def api_update_ai(payload: AISettingsUpdate) -> dict[str, Any]:
         if val is not None and not val.startswith("••••"):
             current[key_field] = val.strip()
 
-    set_setting("ai", current)
+    save_ai_settings(current)
     return api_get_settings()
 
 
-# ---------- Static Frontend ----------
+# ---------- Static Frontend, PWA & Privacy Policy ----------
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -708,3 +903,23 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/")
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/manifest.json")
+def serve_manifest() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "manifest.json"), media_type="application/manifest+json")
+
+
+@app.get("/sw.js")
+def serve_sw() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "sw.js"), media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+
+@app.get("/offline.html")
+def serve_offline() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "offline.html"))
+
+
+@app.get("/privacy")
+def serve_privacy() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "privacy.html"))

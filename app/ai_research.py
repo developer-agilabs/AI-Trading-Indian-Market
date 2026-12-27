@@ -49,19 +49,19 @@ Analyze **{stock.get('name')} ({stock.get('symbol')})** — Sector: {stock.get('
 {(stock.get('summary') or 'Not available.')[:900]}
 
 ---
-Please write a structured, brutally honest, long-term investment research memo covering:
-1. **Executive Verdict**: Start with one line: `VERDICT: [Strong Buy / Accumulate on Dips / Watchlist / Avoid] | CONVICTION: [High / Medium / Low]` and 2-sentence thesis.
+Please write a structured, brutally honest, educational long-term fundamental research memo covering:
+1. **Qualitative Assessment Summary**: Start with one line: `ASSESSMENT: [Strong Fundamentals / Favorable / Neutral / Caution] | CONVICTION: [High / Medium / Low]` and a 2-sentence factual summary. *(Do NOT issue direct Buy/Sell financial advice.)*
 2. **Economic Moat & Competitive Advantage** (Rate 1-5): Brand, switching costs, distribution, cost leadership, regulatory edge in India.
 3. **Growth Runway (Next 5-10 Years)** (Rate 1-5): TAM expansion, market share gains, capex/expansion, India structural tailwinds (formalization, PLI, capex, financialization, consumption).
 4. **Management, Governance & Capital Allocation** (Rate 1-5): Promoter track record, related-party risks, dilution, ROCE discipline, cash conversion.
 5. **Key Risks & Bear Case** (Risk Severity 1-5, where 5 = highest risk): Disruption, cyclicality, customer concentration, regulation, margin compression.
-6. **Valuation Sanity & Entry Strategy**: Bull / Base / Bear framing and what would make you buy, hold, or exit.
-7. **Key Things to Verify in Latest Annual Report / Concall**: 4 specific questions an investor must check before committing capital.
+6. **Valuation Context & Scenarios**: Bull / Base / Bear fundamental scenario framing (historical multiples & key drivers to monitor).
+7. **Key Things to Verify in Latest Annual Report / Concall**: 4 specific questions an analyst should verify from official filings.
 
 End your response with a single JSON block fenced as ```json containing:
-{{"verdict": "Accumulate on Dips", "conviction": "High", "moat_rating": 4, "management_rating": 4, "growth_runway_rating": 4, "risk_rating": 2}}
+{{"verdict": "Favorable", "conviction": "High", "moat_rating": 4, "management_rating": 4, "growth_runway_rating": 4, "risk_rating": 2}}
 
-Note: Do not fabricate recent quarterly numbers not provided above; distinguish clearly between facts from the snapshot and general business knowledge.
+Note: Educational research summary only — not investment advice. Do not fabricate recent quarterly numbers not provided above; distinguish clearly between facts from the snapshot and general business knowledge.
 """
 
 
@@ -84,7 +84,7 @@ def _extract_metadata(text: str) -> dict[str, Any]:
         except Exception:
             pass
     if not meta["verdict"]:
-        m = re.search(r"VERDICT:\s*([^|\n]+)", text, flags=re.I)
+        m = re.search(r"(?:ASSESSMENT|VERDICT):\s*([^|\n]+)", text, flags=re.I)
         if m:
             meta["verdict"] = m.group(1).strip().strip("*[]")
     if not meta["conviction"]:

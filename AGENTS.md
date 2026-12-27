@@ -24,32 +24,48 @@ AI-Trading-Indian-Market/
 ├── start.bat                         # Windows one-click launcher (uses Python 3.12)
 ├── run.py                            # Uvicorn entrypoint + auto-opens browser
 ├── requirements.txt                  # Python runtime dependencies
-├── .env.example                      # Optional environment config template
+├── .env.example                      # Optional environment & security config template
+├── Dockerfile                        # Production container (non-root, persistent /app/data)
+├── docker-compose.yml                # One-command container deployment
 ├── INSTRUCTIONS.md                   # Run, debug, logs & SQLite ops manual
 ├── AGENTS.md                         # This architecture & agent guidelines doc
+├── mobile/                           # Capacitor Android wrapper & Play Store assets
+│   ├── package.json                  # Capacitor core / android / status-bar
+│   ├── capacitor.config.json         # HTTPS-only Android config (in.compounder.equitylab)
+│   ├── PLAY_STORE_GUIDE.md           # Signed .aab & Play Console Internal Testing guide
+│   ├── web/                          # Bundled fallback pages (index.html, error.html)
+│   └── android-templates/            # network_security_config.xml & manifest hardening notes
 ├── app/
 │   ├── __init__.py
-│   ├── config.py                     # Paths, defaults, weights, financial sector detector
-│   ├── main.py                       # FastAPI app, lifespan init, REST API, static mount
-│   ├── db.py                         # SQLite WAL engine, schema, auto-migrations, queries
+│   ├── config.py                     # Paths, defaults, auth/CORS, holidays, sector rules
+│   ├── security.py                   # Fernet secret encryption, HMAC auth, upload sanitizer
+│   ├── main.py                       # FastAPI app, security/auth middleware, REST API, PWA routes
+│   ├── db.py                         # SQLite WAL engine, schema, migrations, encrypted settings
 │   ├── universe.py                   # NSE index CSV fetcher + 3-day cache + fallback list
 │   ├── scoring.py                    # 5-pillar sector-aware scoring, tags & red flags
 │   ├── scanner.py                    # Threaded background scan orchestrator + progress state
-│   ├── ai_research.py                # Prompt builder + Gemini/OpenAI/Anthropic/Ollama client
+│   ├── scheduler.py                  # IST market-open 3x intraday + daily + on-demand hook
+│   ├── ai_research.py                # Neutral prompt builder + Gemini/OpenAI/Anthropic/Ollama
 │   ├── fetchers/
 │   │   ├── __init__.py
 │   │   ├── yfinance_fetcher.py       # Info, 4-5Y statements, 1Y history, dividends & splits
 │   │   ├── corporate_actions.py      # Official NSE corporate actions + yf reconciliation
-│   │   ├── technicals.py             # Multi-timeframe OHLCV + SMA/EMA/BB/RSI/MACD + signals
+│   │   ├── technicals.py             # Multi-timeframe OHLCV + indicators + clear_chart_cache()
 │   │   └── screener_importer.py      # Screener.in table CSV/XLSX & single-company XLSX parser
 │   └── static/
-│       ├── index.html                # Single-page dashboard shell & deep-dive drawer
-│       ├── styles.css                # Dark/light theme tokens, tables, charts & freshness pills
-│       └── app.js                    # State, API calls, offline SVG charts, crosshair & views
+│       ├── index.html                # Single-page dashboard shell, mobile nav & auth gate
+│       ├── styles.css                # Dark/light tokens, responsive mobile rules & charts
+│       ├── app.js                    # State, API, offline SVG charts, touch crosshair, SW reg
+│       ├── manifest.json             # PWA web app manifest
+│       ├── sw.js                     # Service worker (app-shell cache + offline fallback)
+│       ├── offline.html              # Offline fallback page
+│       ├── privacy.html              # Play Store compliant Privacy Policy page
+│       └── icons/                    # Generated PNG icons (180, 192, 512, maskable-512)
 └── data/                             # Runtime-only (gitignored)
     ├── equity_lab.db                 # SQLite database (+ -wal / -shm)
+    ├── .fernet.key / .session.key    # Auto-generated local encryption/session keys
     ├── cache/                        # Cached NSE constituent JSON files
-    ├── uploads/                      # Copies of uploaded Screener.in files
+    ├── uploads/                      # Sanitized copies of uploaded Screener.in files
     └── logs/                         # Optional captured server logs
 ```
 
@@ -70,7 +86,10 @@ AI-Trading-Indian-Market/
 | **Screener Importer** | `app/fetchers/screener_importer.py` | Auto-detects & parses Screener.in **query table exports** (`.csv`/`.xlsx`) and **single-company Excel workbooks** (`Data Sheet`), normalizes column aliases, and outputs DB-ready dicts. | `pandas`, `openpyxl` |
 | **Scoring Engine** | `app/scoring.py` | Computes 0–100 composite score across 5 customizable pillars using piecewise linear curves, sector-aware metric weights, `data_coverage` %, `valuation_zone`, `thesis_tags`, and `red_flags`. | Pure Python (`math`) |
 | **Scan Orchestrator** | `app/scanner.py` | Runs background `ThreadPoolExecutor` scans with request throttling, stop signaling, non-null merge + rescore, progress state, and `scan_history` recording. | `concurrent.futures`, `threading` |
-| **AI Research Lab** | `app/ai_research.py` | Builds structured institutional research prompts from quantitative snapshots + multi-year financials; calls Gemini, OpenAI-compatible, Anthropic, or Ollama via async HTTP; extracts JSON rating metadata (`verdict`, `conviction`, moat/mgmt/runway/risk). | `httpx`, `re`, `json` |
+| **AI Research Lab** | `app/ai_research.py` | Builds neutral, educational institutional research prompts from quantitative snapshots + multi-year financials; calls Gemini, OpenAI-compatible, Anthropic, or Ollama via async HTTP; extracts JSON rating metadata (`verdict`, `conviction`, moat/mgmt/runway/risk). | `httpx`, `re`, `json` |
+| **Refresh Scheduler** | `app/scheduler.py` | Runs IST (`Asia/Kolkata`) background scheduler: 3× intraday (`10:00`, `12:00`, `15:00`) on NSE market-open days + once daily (`16:00`), skips weekends/holidays, tracks fired slots in SQLite to prevent double-runs, clears chart cache on completion, and handles on-demand hooks. | `zoneinfo`, `threading` |
+| **Security & Auth** | `app/security.py` | Fernet encryption at rest (`enc:v1:`) for API keys & `hook_token`, optional HMAC-SHA256 session cookie / Bearer auth with IP rate limiting, and upload filename/extension/size sanitization (10 MB max). | `cryptography`, `hmac` |
+| **PWA & Android Shell** | `app/static/*`, `mobile/` | Installable PWA (`manifest.json`, `sw.js`, `offline.html`, `/privacy`, PNG icons, mobile bottom nav, touch crosshair) + Capacitor Android project scaffold & Play Store compliance guide. | Capacitor 6, Service Worker |
 
 ---
 
@@ -78,18 +97,22 @@ AI-Trading-Indian-Market/
 
 ```mermaid
 flowchart TB
-    subgraph Client["Client Layer (Browser — Zero CDN)"]
-        UI["SPA Dashboard (index.html / styles.css / app.js)"]
-        SVG["Offline SVG Charts (Radar, Price, Financials, Divs, Candles/RSI/MACD)"]
+    subgraph Client["Client Layer (Browser / PWA / Android Capacitor — Zero CDN)"]
+        UI["SPA Dashboard + Mobile Bottom Nav (index.html / styles.css / app.js)"]
+        SW["Service Worker & Offline Cache (sw.js / manifest.json)"]
+        SVG["Offline SVG Charts (Touch + Hover Crosshair)"]
         UI --> SVG
+        UI --> SW
     end
 
-    subgraph Server["Application Layer (FastAPI / Uvicorn — 127.0.0.1:8000)"]
+    subgraph Server["Application Layer (FastAPI / Uvicorn — HTTPS in Prod)"]
+        SEC["Security & Auth Middleware (app/security.py)"]
         API["REST API Router (app/main.py)"]
+        SCHED["RefreshScheduler IST (app/scheduler.py)"]
         SCAN["ScanManager (app/scanner.py)"]
         SCORE["Scoring Engine (app/scoring.py)"]
         AI["AI Research Engine (app/ai_research.py)"]
-        CFG["Config & Sector Rules (app/config.py)"]
+        CFG["Config & Holidays (app/config.py)"]
     end
 
     subgraph DataLayer["Data Ingestion & Analysis Layer"]
@@ -113,7 +136,11 @@ flowchart TB
         LLMS["Optional LLMs (Gemini / OpenAI / Anthropic / Ollama)"]
     end
 
-    UI <-->|"HTTP / JSON & Multipart"| API
+    UI <-->|"HTTP/HTTPS JSON & Multipart"| SEC --> API
+    SCHED --> SCAN
+    SCHED --> TECH
+    SCHED --> DB
+    API --> SCHED
     API --> SCAN
     API --> TECH
     API --> IMP
@@ -351,6 +378,40 @@ sequenceDiagram
     end
 ```
 
+### 6.4 Scheduled (IST 3× Market-Open / Daily) & On-Demand Refresh Flow
+
+```mermaid
+sequenceDiagram
+    participant Cron as IST Clock / External Hook
+    participant SCH as RefreshScheduler (scheduler.py)
+    participant API as FastAPI (/api/scheduler/run)
+    participant SM as ScanManager (scanner.py)
+    participant T as technicals.py Cache
+    participant DB as SQLite (db.py)
+
+    alt Scheduled Tick (every 20s, Asia/Kolkata)
+        Cron->>SCH: 10:00 / 12:00 / 15:00 (open day) or 16:00 (daily)
+        SCH->>SCH: Check weekday, holiday list & fired_slots
+    else On-Demand Hook (UI Button / curl / Task Scheduler)
+        Cron->>API: POST /api/scheduler/run (optional X-Hook-Token)
+        API->>SCH: trigger_refresh("on_demand")
+    end
+
+    SCH->>DB: create_scheduler_log(status="running")
+    SCH->>SM: start_universe_scan(tracked or universe)
+    alt Another scan already active
+        SM-->>SCH: {started: false}
+        SCH->>DB: finish_scheduler_log(status="skipped")
+    else Scan started
+        SM-->>SCH: {started: true, total}
+        loop Poll until scan finishes (2s)
+            SCH->>SM: get_status()
+        end
+        SCH->>T: clear_chart_cache()
+        SCH->>DB: finish_scheduler_log(succeeded, failed, status)
+    end
+```
+
 ---
 
 ## 7. SQLite Entity-Relationship Diagram
@@ -451,6 +512,20 @@ erDiagram
         text status
     }
 
+    SCHEDULER_LOGS {
+        int id PK
+        text trigger_type
+        text slot_label
+        text target
+        int total_symbols
+        int succeeded
+        int failed
+        text status
+        text message
+        text started_at
+        text finished_at
+    }
+
     WATCHLISTS ||--o{ WATCHLIST_ITEMS : contains
     STOCKS ||--o{ WATCHLIST_ITEMS : tracked_in
     STOCKS ||--o{ AI_RESEARCH : analyzed_by
@@ -489,7 +564,15 @@ erDiagram
 | | `GET /api/ai-research` | Recent AI memos across all stocks |
 | **Settings** | `GET /api/settings` | Pillar weights + masked AI provider config |
 | | `PUT /api/settings/weights` | Update weights (auto-normalized to 100%) and **re-score all stocks** |
-| | `PUT /api/settings/ai` | Update AI provider/model/keys (masked `••••` values preserve existing keys) |
+| | `PUT /api/settings/ai` | Update AI provider/model/keys (encrypted at rest; masked `••••` preserves existing) |
+| **Scheduler & Hook** | `GET /api/scheduler/status` | IST clock, market status, today's slots, next run, masked config & recent logs |
+| | `PUT /api/scheduler/config` | Configure 3× intraday times, daily time, holidays, target & optional hook token |
+| | `POST /api/scheduler/run` | On-demand refresh hook (optional `X-Hook-Token` header) |
+| **Auth, Privacy & PWA** | `GET /api/auth/status` | Check whether login auth is enabled & current session state |
+| | `POST /api/auth/login` / `logout` | Sign in (rate-limited, signed `HttpOnly` cookie + Bearer token) / sign out |
+| | `POST /api/privacy/delete-data` | In-app data deletion (`{"confirm": "DELETE"}`) for Play Store compliance |
+| | `GET /privacy` | Public Privacy Policy HTML page |
+| | `GET /manifest.json`, `/sw.js`, `/offline.html` | Root-scoped PWA manifest, service worker & offline fallback |
 
 ---
 
@@ -512,6 +595,11 @@ erDiagram
    - Keep charts **100% offline SVG** (no external CDN scripts).
    - Escape all dynamic strings with `esc()` before inserting into HTML.
    - Always show `freshnessMeta()` timestamps (IST) when displaying cached or analyzed data.
-8. **Git & Secrets Hygiene**:
-   - Never commit `.env`, `data/`, `*.db`, `*.log`, or uploaded files (enforced by `.gitignore`).
-   - Run static UI changes without restarting if needed, or restart Uvicorn after editing `.py` files, and verify with both API smoke checks and browser console checks before pushing.
+8. **Security, Privacy & Play Store Compliance**:
+   - Store secrets encrypted via `encrypt_secret()` / `decrypt_secret()` (`app/security.py`); never embed API keys or hook tokens inside `mobile/`.
+   - Always sanitize uploaded filenames via `sanitize_upload_filename()` and enforce `MAX_UPLOAD_BYTES` (10 MB).
+   - Set `APP_ENV=production`, `APP_AUTH_PASS`, `APP_SESSION_SECRET`, and `APP_ENCRYPTION_KEY` before remote/mobile hosting; serve strictly over HTTPS (`cleartextTrafficPermitted="false"`).
+   - Keep AI research prompt wording analytical/educational (no direct Buy/Sell directives) and link to `/privacy` + in-app data deletion.
+9. **Git & Secrets Hygiene**:
+   - Never commit `.env`, `data/`, `*.db`, `*.log`, `*.jks`, `*.keystore`, `key.properties`, `data/.fernet.key`, `data/.session.key`, or uploaded files (enforced by `.gitignore`).
+   - Restart Uvicorn after editing `.py` files, and verify with both API smoke checks and browser console checks (desktop + mobile viewport) before pushing.

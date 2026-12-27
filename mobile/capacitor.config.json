@@ -1,0 +1,21 @@
+{
+  "appId": "in.compounder.equitylab",
+  "appName": "CompounderIN",
+  "webDir": "web",
+  "server": {
+    "url": "https://YOUR-BACKEND-DOMAIN.example.com",
+    "cleartext": false,
+    "androidScheme": "https",
+    "errorPath": "error.html"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0b0f17"
+  },
+  "plugins": {
+    "StatusBar": {
+      "style": "DARK",
+      "backgroundColor": "#0b0f17"
+    }
+  }
+}

@@ -318,6 +318,7 @@
   window.switchView = function (view) {
     state.view = view;
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    $$(".mnav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${view}`));
     const [title, sub] = VIEW_TITLES[view] || ["Dashboard", ""];
     $("#pageTitle").textContent = title;
@@ -327,7 +328,7 @@
     if (view === "screener") loadScreener();
     if (view === "watchlists") loadWatchlists();
     if (view === "corporate-actions") loadCorporateActions();
-    if (view === "import") loadImportLogs();
+    if (view === "import") { loadSchedulerStatus(); loadImportLogs(); }
     if (view === "ai-hub") loadAiHub();
     if (view === "settings") loadSettings();
   };
@@ -350,6 +351,19 @@
         aiPill.innerHTML = `<span class="dot dot-green"></span><span>AI: ${esc(data.ai_provider.toUpperCase())}</span>`;
       } else {
         aiPill.innerHTML = `<span class="dot dot-muted"></span><span>AI: Prompt Mode</span>`;
+      }
+
+      const sched = data.scheduler || {};
+      const sp = $("#sidebarSchedStatus");
+      if (sp) {
+        if (!sched.enabled) {
+          sp.innerHTML = `<span class="dot dot-muted"></span><span>Sched: Paused</span>`;
+        } else if (sched.is_market_open_now) {
+          sp.innerHTML = `<span class="dot dot-green"></span><span>Mkt Open · ${esc((sched.next_run?.time || "—"))}</span>`;
+        } else {
+          sp.innerHTML = `<span class="dot dot-green" style="background:var(--primary);box-shadow:none;"></span><span>Next: ${esc(sched.next_run?.time || "—")} IST</span>`;
+        }
+        sp.title = `${sched.market_status_label || ""} | Next run: ${sched.next_run?.display || "Disabled"}`;
       }
 
       if (data.total_stocks === 0) {
@@ -1043,26 +1057,41 @@
 
     const hoverBar = $("#chartHoverBar");
     const cross = $("#techCrosshair");
+    const showCandleAt = (idx, cx) => {
+      const c = data.candles[idx];
+      if (!c || !hoverBar) return;
+      if (cross && cx != null) { cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible"); }
+      const chg = c.open ? ((c.close - c.open) / c.open * 100) : 0;
+      hoverBar.innerHTML = `<strong>${esc(c.date)}</strong>
+        <span>O: ₹${c.open}</span><span>H: ₹${c.high}</span><span>L: ₹${c.low}</span>
+        <span style="color:${chg >= 0 ? "var(--green)" : "var(--red)"}"><strong>C: ₹${c.close} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></span>
+        <span>Vol: ${Number(c.volume || 0).toLocaleString("en-IN")}</span>
+        ${c.sma50 != null ? `<span style="color:var(--amber)">SMA50: ₹${c.sma50}</span>` : ""}
+        ${c.sma200 != null ? `<span style="color:var(--indigo)">SMA200: ₹${c.sma200}</span>` : ""}
+        ${c.rsi != null ? `<span>RSI: ${c.rsi}</span>` : ""}`;
+    };
     $$("#dtab-chart .chart-hit").forEach((rect) => {
       rect.addEventListener("mouseenter", () => {
-        const idx = Number(rect.dataset.idx);
-        const c = data.candles[idx];
-        if (!c || !hoverBar) return;
         const cx = Number(rect.getAttribute("x")) + Number(rect.getAttribute("width")) / 2;
-        if (cross) { cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("visibility", "visible"); }
-        const chg = c.open ? ((c.close - c.open) / c.open * 100) : 0;
-        hoverBar.innerHTML = `<strong>${esc(c.date)}</strong>
-          <span>O: ₹${c.open}</span><span>H: ₹${c.high}</span><span>L: ₹${c.low}</span>
-          <span style="color:${chg >= 0 ? "var(--green)" : "var(--red)"}"><strong>C: ₹${c.close} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></span>
-          <span>Vol: ${Number(c.volume || 0).toLocaleString("en-IN")}</span>
-          ${c.sma50 != null ? `<span style="color:var(--amber)">SMA50: ₹${c.sma50}</span>` : ""}
-          ${c.sma200 != null ? `<span style="color:var(--indigo)">SMA200: ₹${c.sma200}</span>` : ""}
-          ${c.rsi != null ? `<span>RSI: ${c.rsi}</span>` : ""}`;
+        showCandleAt(Number(rect.dataset.idx), cx);
       });
     });
     const mainSvg = $("#techMainSvg");
-    if (mainSvg && cross) {
-      mainSvg.addEventListener("mouseleave", () => cross.setAttribute("visibility", "hidden"));
+    if (mainSvg) {
+      mainSvg.addEventListener("mouseleave", () => { if (cross) cross.setAttribute("visibility", "hidden"); });
+      const handleTouch = (ev) => {
+        const touch = ev.touches && ev.touches[0];
+        if (!touch) return;
+        const box = mainSvg.getBoundingClientRect();
+        const relX = ((touch.clientX - box.left) / (box.width || 1)) * 760;
+        const plotW = 760 - 56 - 14;
+        const frac = Math.max(0, Math.min(1, (relX - 56) / plotW));
+        const idx = Math.round(frac * (data.candles.length - 1));
+        const cx = 56 + (data.candles.length > 1 ? (idx / (data.candles.length - 1)) * plotW : plotW / 2);
+        showCandleAt(idx, cx);
+      };
+      mainSvg.addEventListener("touchstart", handleTouch, { passive: true });
+      mainSvg.addEventListener("touchmove", handleTouch, { passive: true });
     }
   }
 
@@ -1405,6 +1434,7 @@
         if (state.view === "overview") loadOverview();
         if (state.view === "screener") loadScreener();
         if (state.view === "corporate-actions") loadCorporateActions();
+        if (state.view === "import") loadSchedulerStatus();
       }
     }
   }
@@ -1445,6 +1475,69 @@
     } catch (err) {
       $("#uploadResult").innerHTML = `<div class="tag tag-flag">${esc(err.message)}</div>`;
       toast(`Upload failed: ${err.message}`, "err");
+    }
+  }
+
+  // ---------- Auto-Refresh Scheduler ----------
+  async function loadSchedulerStatus() {
+    try {
+      const s = await api("/api/scheduler/status");
+      const badge = $("#schedMarketBadge");
+      badge.textContent = s.market_status_label || "—";
+      badge.className = `tag ${s.is_market_open_now ? "tag-good" : (s.is_market_open_day ? "tag-info" : "tag-warn")}`;
+      $("#schedClockText").textContent = s.now_display || "";
+      $("#schedNextRunText").textContent = s.next_run ? s.next_run.display : (s.config?.enabled ? "No upcoming run in 14d" : "Scheduler paused");
+
+      const slotsWrap = $("#schedTodaySlots");
+      if (!(s.today_slots || []).length) {
+        slotsWrap.innerHTML = `<span class="muted" style="font-size:12px">No slots scheduled today</span>`;
+      } else {
+        slotsWrap.innerHTML = s.today_slots.map((sl) => `
+          <span class="slot-pill slot-${esc(sl.status)}" title="${esc(sl.label)} — ${esc(sl.status)}">${esc(sl.display_time)} ${sl.kind === "daily" ? "(Daily)" : ""} · ${esc(sl.status)}</span>
+        `).join("");
+      }
+
+      const cfg = s.config || {};
+      $("#schedEnabled").checked = Boolean(cfg.enabled);
+      $("#schedIntradayEnabled").checked = Boolean(cfg.intraday_enabled);
+      $("#schedDailyEnabled").checked = Boolean(cfg.daily_enabled);
+      $("#schedDailyMktOnly").checked = Boolean(cfg.daily_market_days_only);
+      $("#schedClearCache").checked = Boolean(cfg.clear_chart_cache);
+      $("#schedTarget").value = cfg.target || "tracked";
+      $("#schedIntradayTimes").value = (cfg.intraday_times || ["10:00", "12:00", "15:00"]).join(", ");
+      $("#schedDailyTime").value = cfg.daily_time || "16:00";
+      $("#schedHookToken").value = cfg.hook_token || "";
+      $("#schedHolidays").value = (cfg.holidays || []).join(", ");
+
+      const tbody = $("#schedLogsTable tbody");
+      const logs = s.recent_logs || [];
+      if (!logs.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center;padding:18px;">No scheduled or on-demand refresh runs recorded yet.</td></tr>`;
+      } else {
+        tbody.innerHTML = logs.map((l) => {
+          const fm = freshnessMeta(l.started_at);
+          const stCls = l.status === "completed" ? "tag-good" : (l.status === "running" ? "tag-info" : (l.status === "skipped" ? "tag-warn" : "tag-flag"));
+          return `<tr>
+            <td style="white-space:nowrap" title="${esc(fm.full)}">${esc(fm.full)}</td>
+            <td><span class="badge-exchange">${esc(l.trigger_type)}</span></td>
+            <td>${esc(l.slot_label || "—")}</td>
+            <td class="muted">${esc(l.target || "—")}</td>
+            <td class="num">${l.succeeded ?? 0} / ${l.failed ?? 0}</td>
+            <td><span class="tag ${stCls}">${esc(l.status)}</span></td>
+            <td class="muted" style="font-size:11.5px">${esc(l.message || "")}</td>
+          </tr>`;
+        }).join("");
+      }
+
+      // Sync sidebar pill too
+      const sp = $("#sidebarSchedStatus");
+      if (sp) {
+        if (!cfg.enabled) sp.innerHTML = `<span class="dot dot-muted"></span><span>Sched: Paused</span>`;
+        else if (s.is_market_open_now) sp.innerHTML = `<span class="dot dot-green"></span><span>Mkt Open · ${esc(s.next_run?.time || "—")}</span>`;
+        else sp.innerHTML = `<span class="dot dot-green" style="background:var(--primary);box-shadow:none;"></span><span>Next: ${esc(s.next_run?.time || "—")} IST</span>`;
+      }
+    } catch (err) {
+      toast(`Scheduler status error: ${err.message}`, "err");
     }
   }
 
@@ -1570,6 +1663,39 @@
   // ---------- Event Wiring ----------
   function bindEvents() {
     $$(".nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+    $$(".mnav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
+
+    // Privacy data deletion & sign out
+    $("#deleteAllDataBtn")?.addEventListener("click", async () => {
+      if (!confirm("Permanently delete ALL watchlists, personal notes, AI memos, uploaded Screener files, and saved API keys?")) return;
+      try {
+        const res = await api("/api/privacy/delete-data", { method: "POST", body: JSON.stringify({ confirm: "DELETE" }) });
+        toast(`Deleted personal data (${res.removed.watchlists} watchlists, ${res.removed.user_notes} notes, ${res.removed.ai_research} memos)`, "ok");
+        loadOverview();
+      } catch (err) { toast(err.message, "err"); }
+    });
+    $("#logoutBtn")?.addEventListener("click", async () => {
+      await api("/api/auth/logout", { method: "POST" });
+      location.reload();
+    });
+
+    $("#loginForm")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = $("#loginError");
+      errBox.classList.add("hidden");
+      try {
+        await api("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({ username: $("#loginUser").value.trim(), password: $("#loginPass").value }),
+        });
+        $("#authOverlay").classList.add("hidden");
+        $("#logoutBtn")?.classList.remove("hidden");
+        loadOverview();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove("hidden");
+      }
+    });
 
     // Theme toggle
     const savedTheme = localStorage.getItem("theme") || "dark";
@@ -1671,6 +1797,48 @@
       }
     });
 
+    // Scheduler controls
+    $("#schedSaveBtn").addEventListener("click", async () => {
+      try {
+        const intraday = $("#schedIntradayTimes").value.split(/[,\s;]+/).map((x) => x.trim()).filter(Boolean);
+        const holidays = $("#schedHolidays").value.split(/[,\n;\s]+/).map((x) => x.trim()).filter(Boolean);
+        await api("/api/scheduler/config", {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled: $("#schedEnabled").checked,
+            intraday_enabled: $("#schedIntradayEnabled").checked,
+            intraday_times: intraday,
+            daily_enabled: $("#schedDailyEnabled").checked,
+            daily_time: $("#schedDailyTime").value.trim() || "16:00",
+            daily_market_days_only: $("#schedDailyMktOnly").checked,
+            target: $("#schedTarget").value,
+            clear_chart_cache: $("#schedClearCache").checked,
+            hook_token: $("#schedHookToken").value,
+            holidays,
+          }),
+        });
+        toast("Refresh schedule saved!", "ok");
+        loadSchedulerStatus();
+      } catch (err) {
+        toast(`Save schedule failed: ${err.message}`, "err");
+      }
+    });
+    $("#schedRunNowBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/scheduler/run", { method: "POST", body: JSON.stringify({}) });
+        if (!res.started) {
+          toast(res.reason || "Refresh skipped", "info");
+        } else {
+          toast(`On-demand refresh started (${res.total} symbols)`, "ok");
+          state.wasScanning = true;
+          ensureScanPolling();
+        }
+        loadSchedulerStatus();
+      } catch (err) {
+        toast(`On-demand refresh error: ${err.message}`, "err");
+      }
+    });
+
     // Scan & Upload
     $("#startUniverseScanBtn").addEventListener("click", () => {
       const univ = $("#scanUniverseSelect").value;
@@ -1755,7 +1923,20 @@
     });
   }
 
-  // ---------- Init ----------
+  // ---------- Init & Auth Check + PWA Service Worker ----------
   bindEvents();
-  loadOverview();
+  (async () => {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    try {
+      const auth = await api("/api/auth/status");
+      if (auth.auth_enabled && !auth.authenticated) {
+        $("#authOverlay")?.classList.remove("hidden");
+        return;
+      }
+      if (auth.auth_enabled) $("#logoutBtn")?.classList.remove("hidden");
+    } catch { /* proceed */ }
+    loadOverview();
+  })();
 })();

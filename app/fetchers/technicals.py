@@ -18,6 +18,20 @@ _cache_lock = threading.Lock()
 _chart_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_TTL_SEC = 300.0  # 5 minutes
 
+
+def clear_chart_cache(symbol: str | None = None) -> int:
+    """Clear cached technical chart payloads (for one symbol or all). Returns entries removed."""
+    with _cache_lock:
+        if symbol is None:
+            cnt = len(_chart_cache)
+            _chart_cache.clear()
+            return cnt
+        sym = symbol.strip().upper().replace(".NS", "").replace(".BO", "")
+        keys = [k for k in _chart_cache if k[0] == sym]
+        for k in keys:
+            _chart_cache.pop(k, None)
+        return len(keys)
+
 TIMEFRAME_CONFIG: dict[str, dict[str, str]] = {
     "daily": {"period": "6mo", "interval": "1d", "label": "Daily (6M)"},
     "1y": {"period": "1y", "interval": "1d", "label": "1Y Daily"},

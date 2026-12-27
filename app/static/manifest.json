@@ -1,0 +1,22 @@
+{
+  "name": "India Equity Compounder",
+  "short_name": "CompounderIN",
+  "description": "Personal NSE/BSE long-term fundamental & technical equity research lab.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0f17",
+  "theme_color": "#0b0f17",
+  "categories": ["finance", "productivity", "education"],
+  "icons": [
+    { "src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Stock Screener", "short_name": "Screener", "url": "/#screener" },
+    { "name": "Div & Actions", "short_name": "Dividends", "url": "/#corporate-actions" },
+    { "name": "Watchlists", "short_name": "Watchlists", "url": "/#watchlists" }
+  ]
+}
