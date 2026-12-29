@@ -1431,6 +1431,7 @@
       if (state.wasScanning) {
         state.wasScanning = false;
         toast(`Scan finished: ${s.succeeded} succeeded, ${s.failed} failed`, s.failed > 0 && s.succeeded === 0 ? "err" : "ok");
+        clearTypeaheadCache();
         if (state.view === "overview") loadOverview();
         if (state.view === "screener") loadScreener();
         if (state.view === "corporate-actions") loadCorporateActions();
@@ -1660,6 +1661,169 @@
     $$(".ai-cfg-group").forEach((g) => g.classList.toggle("hidden", g.dataset.provider !== p));
   }
 
+  // ---------- Reusable Typeahead Search (AbortController + Client Cache) ----------
+  const _taCache = new Map();
+  const _TA_CACHE_TTL_MS = 60000;
+  const _TA_CACHE_MAX = 120;
+
+  function clearTypeaheadCache() {
+    _taCache.clear();
+  }
+
+  function highlightMatch(text, query) {
+    const safe = esc(text || "");
+    const q = (query || "").trim();
+    if (!q) return safe;
+    const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return safe.replace(new RegExp(`(${escapedQ})`, "ig"), '<mark class="ta-mark">$1</mark>');
+  }
+
+  function attachTypeahead(inputEl, opts) {
+    if (!inputEl) return null;
+    const anchor = inputEl.closest(".ta-anchor") || inputEl.parentElement;
+    const menu = document.createElement("div");
+    menu.className = "ta-menu hidden";
+    menu.setAttribute("role", "listbox");
+    anchor.appendChild(menu);
+
+    let items = [];
+    let activeIdx = -1;
+    let debounceTimer = null;
+    let reqSeq = 0;
+    let abortCtrl = null;
+
+    const getQuery = () => (opts.getQuery ? opts.getQuery(inputEl.value) : inputEl.value.trim());
+
+    const close = () => {
+      menu.classList.add("hidden");
+      activeIdx = -1;
+    };
+
+    const render = (list, query) => {
+      items = list || [];
+      activeIdx = items.length ? 0 : -1;
+      if (!items.length) {
+        menu.innerHTML = `<div class="ta-empty">No matching stocks found</div>`;
+        const rect = inputEl.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      menu.classList.toggle("ta-up", spaceBelow < 220 && rect.top > spaceBelow);
+      menu.classList.remove("hidden");
+        return;
+      }
+      menu.innerHTML = items.map((s, idx) => {
+        const badge = s.in_db && s.grade
+          ? `<span class="muted">${fmtInr(s.cmp, 0)}</span><span class="grade-pill ${gradeClass(s.grade)}">${esc(s.grade)}</span>`
+          : `<span class="badge-exchange">NSE</span>`;
+        const sub = [s.name, s.sector].filter(Boolean).join(" · ");
+        return `<div class="ta-item${idx === activeIdx ? " active" : ""}" data-idx="${idx}" role="option">
+          <div class="ta-item-main">
+            <span class="ta-sym">${highlightMatch(s.symbol, query)}</span>
+            <span class="ta-name">${highlightMatch(sub, query)}</span>
+          </div>
+          <div class="ta-item-meta">${badge}</div>
+        </div>`;
+      }).join("");
+      const rect = inputEl.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      menu.classList.toggle("ta-up", spaceBelow < 220 && rect.top > spaceBelow);
+      menu.classList.remove("hidden");
+
+      menu.querySelectorAll(".ta-item").forEach((el) => {
+        el.addEventListener("mousedown", (e) => {
+          e.preventDefault(); // keep focus cleanly without premature blur
+          const picked = items[Number(el.dataset.idx)];
+          if (picked) {
+            opts.onSelect(picked, inputEl);
+            close();
+          }
+        });
+      });
+    };
+
+    const updateActive = () => {
+      const els = menu.querySelectorAll(".ta-item");
+      els.forEach((el, i) => el.classList.toggle("active", i === activeIdx));
+      if (els[activeIdx]) els[activeIdx].scrollIntoView({ block: "nearest" });
+    };
+
+    const fetchSuggestions = async () => {
+      const query = getQuery();
+      if (!query || query.length < (opts.minChars || 1)) {
+        if (abortCtrl) { abortCtrl.abort(); abortCtrl = null; }
+        close();
+        return;
+      }
+      const scope = opts.scope || "all";
+      const cacheKey = `${scope}:${query.toLowerCase()}`;
+      const hit = _taCache.get(cacheKey);
+      if (hit && (Date.now() - hit.ts) < _TA_CACHE_TTL_MS) {
+        let list = hit.items;
+        if (opts.filterItems) list = opts.filterItems(list, inputEl.value);
+        render(list, query);
+        return;
+      }
+
+      if (abortCtrl) abortCtrl.abort();
+      abortCtrl = new AbortController();
+      const seq = ++reqSeq;
+      try {
+        const data = await api(
+          `/api/search?q=${encodeURIComponent(query)}&scope=${encodeURIComponent(scope)}&limit=10`,
+          { signal: abortCtrl.signal }
+        );
+        if (seq !== reqSeq) return;
+        const rawList = data.items || [];
+        if (_taCache.size >= _TA_CACHE_MAX) _taCache.clear();
+        _taCache.set(cacheKey, { ts: Date.now(), items: rawList });
+        let list = rawList;
+        if (opts.filterItems) list = opts.filterItems(list, inputEl.value);
+        render(list, query);
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (seq === reqSeq) close();
+      }
+    };
+
+    inputEl.addEventListener("input", () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(fetchSuggestions, 60);
+    });
+
+    inputEl.addEventListener("focus", () => {
+      if (getQuery().length >= (opts.minChars || 1)) fetchSuggestions();
+    });
+
+    inputEl.addEventListener("blur", () => {
+      setTimeout(close, 120);
+    });
+
+    inputEl.addEventListener("keydown", (e) => {
+      const isOpen = !menu.classList.contains("hidden") && items.length > 0;
+      if (e.key === "ArrowDown") {
+        if (!isOpen) return;
+        e.preventDefault();
+        activeIdx = (activeIdx + 1) % items.length;
+        updateActive();
+      } else if (e.key === "ArrowUp") {
+        if (!isOpen) return;
+        e.preventDefault();
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        updateActive();
+      } else if (e.key === "Escape") {
+        if (isOpen) { e.preventDefault(); e.stopPropagation(); close(); }
+      } else if (e.key === "Enter") {
+        if (isOpen && activeIdx >= 0 && items[activeIdx]) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          opts.onSelect(items[activeIdx], inputEl);
+          close();
+        }
+      }
+    });
+
+    return { close };
+  }
+
   // ---------- Event Wiring ----------
   function bindEvents() {
     $$(".nav-item").forEach((b) => b.addEventListener("click", () => switchView(b.dataset.view)));
@@ -1708,7 +1872,20 @@
       $("#themeLabel").textContent = next === "dark" ? "Light Mode" : "Dark Mode";
     });
 
-    // Global search jump
+    // 1. Global search jump + typeahead (tracked DB + Nifty 500 NSE universe)
+    attachTypeahead($("#globalSearch"), {
+      scope: "all",
+      onSelect: (picked, el) => {
+        el.value = picked.symbol;
+        if (picked.in_db) {
+          openStock(picked.symbol);
+        } else {
+          switchView("import");
+          $("#customSymbolsInput").value = picked.symbol;
+          toast(`${picked.symbol} is not scanned yet — click Fetch Symbols to analyze it.`, "info");
+        }
+      },
+    });
     $("#globalSearch").addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         const val = e.target.value.trim().toUpperCase();
@@ -1717,6 +1894,37 @@
         $("#fSearch").value = val;
         loadScreener();
       }
+    });
+
+    // 2. Screener filter search typeahead (tracked DB stocks only)
+    attachTypeahead($("#fSearch"), {
+      scope: "db",
+      onSelect: (picked, el) => {
+        el.value = picked.symbol;
+        loadScreener();
+      },
+    });
+
+    // 3. Scan & Import -> Scan specific NSE symbols multi-token typeahead
+    attachTypeahead($("#customSymbolsInput"), {
+      scope: "all",
+      getQuery: (fullVal) => {
+        const parts = fullVal.split(/[,\s;]+/);
+        return (parts[parts.length - 1] || "").trim();
+      },
+      filterItems: (list, fullVal) => {
+        const parts = fullVal.split(/[,\s;]+/).map((p) => p.trim().toUpperCase()).filter(Boolean);
+        const endsWithSep = /[,\s;]$/.test(fullVal);
+        const already = new Set(endsWithSep ? parts : parts.slice(0, -1));
+        return list.filter((it) => !already.has(it.symbol.toUpperCase()));
+      },
+      onSelect: (picked, el) => {
+        const val = el.value;
+        const m = val.match(/^(.*[,\s;])\s*[^,\s;]*$/);
+        const prefix = m ? m[1].replace(/[,\s;]+$/, "") + ", " : "";
+        el.value = `${prefix}${picked.symbol}, `;
+        el.focus();
+      },
     });
 
     $("#topScanBtn").addEventListener("click", () => switchView("import"));

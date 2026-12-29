@@ -151,6 +151,11 @@ class ScanManager:
             status = "failed"
         finally:
             finish_scan_history(scan_id, succeeded, failed, status=status)
+            try:
+                from app.search_index import invalidate_search_index
+                invalidate_search_index()
+            except Exception:
+                pass
             with self._lock:
                 self.state["running"] = False
                 self.state["finished_at"] = utc_now_iso()

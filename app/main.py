@@ -60,6 +60,7 @@ from app.fetchers.yfinance_fetcher import fetch_stock_yfinance
 from app.scanner import rescore_all_stocks, scan_manager
 from app.scheduler import normalize_scheduler_config, refresh_scheduler
 from app.scoring import score_stock
+from app.search_index import invalidate_search_index, search_symbols
 from app.universe import fetch_universe
 
 
@@ -348,6 +349,20 @@ def api_overview() -> dict[str, Any]:
 
 # ---------- Stocks & Screener ----------
 
+@app.get("/api/search")
+def api_search(
+    q: str = Query(default=""),
+    scope: str = Query(default="all"),
+    limit: int = Query(default=10, ge=1, le=30),
+) -> dict[str, Any]:
+    """Fast typeahead search backed by an in-memory pre-normalized index."""
+    return {
+        "query": q,
+        "scope": scope,
+        "items": search_symbols(q, scope=scope, limit=limit),
+    }
+
+
 @app.get("/api/stocks")
 def api_stocks(
     q: str = "",
@@ -519,6 +534,7 @@ def api_refresh_stock(symbol: str) -> dict[str, Any]:
         scores = score_stock(merged, weights=get_weights())
         scores["symbol"] = clean
         upsert_stock(scores, preserve_existing_non_null=True)
+    invalidate_search_index()
     return api_stock_detail(clean)
 
 
@@ -527,6 +543,7 @@ def api_delete_stock(symbol: str) -> dict[str, Any]:
     ok = delete_stock(symbol)
     if not ok:
         raise HTTPException(status_code=404, detail="Stock not found.")
+    invalidate_search_index()
     return {"deleted": True, "symbol": symbol.upper()}
 
 
@@ -761,6 +778,7 @@ async def api_upload_screener(
             symbols_imported.append(sym)
 
     log_id = log_import(filename, fmt, len(records), matched, meta)
+    invalidate_search_index()
 
     enrich_started = False
     if enrich and symbols_imported:

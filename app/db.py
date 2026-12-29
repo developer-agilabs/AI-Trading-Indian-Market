@@ -555,6 +555,18 @@ def get_all_stocks(include_history: bool = False) -> list[dict[str, Any]]:
     return [deserialize_stock(r, include_history=include_history) for r in rows]
 
 
+def get_search_rows() -> list[dict[str, Any]]:
+    """Lightweight projection for autocomplete search — skips all JSON blobs."""
+    rows = get_conn().execute(
+        """
+        SELECT symbol, name, sector, industry, cmp, total_score, grade
+        FROM stocks
+        ORDER BY COALESCE(total_score, -1) DESC
+        """
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def get_sectors() -> list[str]:
     rows = get_conn().execute(
         "SELECT DISTINCT sector FROM stocks WHERE sector IS NOT NULL AND TRIM(sector) != '' ORDER BY sector"
