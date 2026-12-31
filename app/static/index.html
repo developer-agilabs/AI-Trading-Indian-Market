@@ -39,6 +39,10 @@
           <span>Screener</span>
           <span class="nav-badge" id="navStockCount">0</span>
         </button>
+        <button class="nav-item" data-view="trends">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Trends</span>
+        </button>
         <button class="nav-item" data-view="watchlists">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
           <span>Watchlists</span>
@@ -325,6 +329,81 @@
               </table>
             </div>
           </div>
+        </section>
+
+        <!-- MARKET TRENDS & MOVERS VIEW -->
+        <section id="view-trends" class="view">
+          <div class="card mb-12">
+            <div class="trends-controls">
+              <div class="btn-group" id="trTfGroup">
+                <button class="tf-btn active" data-ttf="1d">1D</button>
+                <button class="tf-btn" data-ttf="1w">1W</button>
+                <button class="tf-btn" data-ttf="1m">1M</button>
+                <button class="tf-btn" data-ttf="3m">3M</button>
+                <button class="tf-btn" data-ttf="1y">1Y</button>
+              </div>
+              <select id="trSectorSelect" class="select-sm"><option value="">All Sectors</option></select>
+              <select id="trCapSelect" class="select-sm">
+                <option value="">All Caps</option>
+                <option value="large">Large Cap (≥ ₹50k Cr)</option>
+                <option value="mid">Mid Cap (₹15k–50k Cr)</option>
+                <option value="small">Small Cap (&lt; ₹15k Cr)</option>
+              </select>
+              <div class="spacer"></div>
+              <span class="fresh-pill hidden" id="trFreshness"></span>
+              <button class="btn btn-sm btn-primary" id="trRefreshBtn">↻ Refresh Live Trends</button>
+            </div>
+          </div>
+
+          <div class="kpi-grid mb-16">
+            <div class="kpi-card accent-green">
+              <div class="kpi-label">Advances / Declines</div>
+              <div class="kpi-value" id="trKpiAD">—</div>
+              <div class="kpi-hint" id="trKpiADHint">A/D ratio: —</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Above 200-DMA</div>
+              <div class="kpi-value" id="trKpi200">—</div>
+              <div class="kpi-hint" id="trKpi50Hint">Above 50-DMA: —</div>
+            </div>
+            <div class="kpi-card accent-indigo">
+              <div class="kpi-label">Near 52W High</div>
+              <div class="kpi-value" id="trKpi52H">—</div>
+              <div class="kpi-hint">Within 5% of peak</div>
+            </div>
+            <div class="kpi-card accent-amber">
+              <div class="kpi-label">Volume Surges</div>
+              <div class="kpi-value" id="trKpiVolSurge">—</div>
+              <div class="kpi-hint">≥ 1.5× 20D avg volume</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Leading Sector</div>
+              <div class="kpi-value" id="trKpiTopSec" style="font-size:17px;">—</div>
+              <div class="kpi-hint" id="trKpiTopSecHint">—</div>
+            </div>
+          </div>
+
+          <div class="card mb-16">
+            <div class="card-header">
+              <h3>Sector Performance Heatmap</h3>
+              <button class="btn-link hidden" id="trClearSectorBtn">Clear sector filter</button>
+            </div>
+            <div class="sector-heat-grid" id="trSectorHeat"></div>
+          </div>
+
+          <div class="preset-strip mb-12" id="trCatChips">
+            <button class="chip chip-tr active" data-tcat="overview">All Movers (Overview)</button>
+            <button class="chip chip-tr" data-tcat="top_gainers">Top Gainers</button>
+            <button class="chip chip-tr" data-tcat="top_losers">Top Losers</button>
+            <button class="chip chip-tr" data-tcat="volume_surge">Volume Surge (vs 20D)</button>
+            <button class="chip chip-tr" data-tcat="high_volume">Large Volume</button>
+            <button class="chip chip-tr" data-tcat="most_active_value">Most Active (₹ Cr)</button>
+            <button class="chip chip-tr" data-tcat="near_52w_high">Near 52W High</button>
+            <button class="chip chip-tr" data-tcat="near_52w_low">Deep Pullbacks</button>
+            <button class="chip chip-tr" data-tcat="uptrend_leaders">Strong Uptrend (CMP&gt;50&gt;200)</button>
+          </div>
+
+          <div id="trTablesContainer"></div>
         </section>
 
         <!-- WATCHLISTS VIEW -->
@@ -690,6 +769,10 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/run -H "Content-Type: applicati
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
       <span>Screener</span>
     </button>
+    <button class="mnav-item" data-view="trends">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>Trends</span>
+    </button>
     <button class="mnav-item" data-view="corporate-actions">
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M9 16l2 2 4-4"/></svg>
       <span>Dividends</span>
@@ -770,6 +853,8 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/run -H "Content-Type: applicati
       <button class="dtab active" data-dtab="overview">Score &amp; Overview</button>
       <button class="dtab" data-dtab="chart">Chart &amp; Technicals</button>
       <button class="dtab" data-dtab="financials">Financials</button>
+      <button class="dtab" data-dtab="shareholding">Shareholding &amp; Peers</button>
+      <button class="dtab" data-dtab="products">Products &amp; Brands</button>
       <button class="dtab" data-dtab="actions">Dividends &amp; Actions</button>
       <button class="dtab" data-dtab="ai">AI Research</button>
       <button class="dtab" data-dtab="notes">My Notes</button>
@@ -779,6 +864,8 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/run -H "Content-Type: applicati
       <div id="dtab-overview" class="dtab-panel active"></div>
       <div id="dtab-chart" class="dtab-panel"></div>
       <div id="dtab-financials" class="dtab-panel"></div>
+      <div id="dtab-shareholding" class="dtab-panel"></div>
+      <div id="dtab-products" class="dtab-panel"></div>
       <div id="dtab-actions" class="dtab-panel"></div>
       <div id="dtab-ai" class="dtab-panel"></div>
       <div id="dtab-notes" class="dtab-panel"></div>

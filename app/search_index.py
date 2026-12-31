@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Any
 
+from app.brands import get_curated_brand_names_map
 from app.db import get_search_rows
 from app.universe import fetch_universe
 
@@ -12,8 +14,8 @@ _UNIVERSE_TTL_SEC = 600.0
 _QUERY_CACHE_MAX = 256
 
 _lock = threading.Lock()
-_db_entries: list[tuple[str, str, tuple[str, ...], str, str, int, float, dict[str, Any]]] = []
-_all_entries: list[tuple[str, str, tuple[str, ...], str, str, int, float, dict[str, Any]]] = []
+_db_entries: list[tuple[str, str, tuple[str, ...], str, str, tuple[str, ...], int, float, dict[str, Any]]] = []
+_all_entries: list[tuple[str, str, tuple[str, ...], str, str, tuple[str, ...], int, float, dict[str, Any]]] = []
 _universe_cache: dict[str, dict[str, str]] = {}
 _index_built_at: float = 0.0
 _universe_built_at: float = 0.0
@@ -28,15 +30,18 @@ def invalidate_search_index() -> None:
         _query_cache.clear()
 
 
-def _make_entry(item: dict[str, Any]) -> tuple[str, str, tuple[str, ...], str, str, int, float, dict[str, Any]]:
+def _make_entry(
+    item: dict[str, Any], brand_names: list[str] | None = None
+) -> tuple[str, str, tuple[str, ...], str, str, tuple[str, ...], int, float, dict[str, Any]]:
     sym_l = (item["symbol"] or "").lower()
     name_l = (item["name"] or "").lower()
     sec_l = (item["sector"] or "").lower()
     ind_l = (item["industry"] or "").lower()
     words = tuple(w for w in name_l.split() if w)
+    brands = tuple(b for b in (brand_names or []) if b)
     db_boost = 0 if item["in_db"] else 1
     score_tie = -(float(item["total_score"]) if item.get("total_score") is not None else -1.0)
-    return (sym_l, name_l, words, sec_l, ind_l, db_boost, score_tie, item)
+    return (sym_l, name_l, words, sec_l, ind_l, brands, db_boost, score_tie, item)
 
 
 def _ensure_index_locked(now: float) -> None:
@@ -63,6 +68,7 @@ def _ensure_index_locked(now: float) -> None:
     if _index_built_at and (now - _index_built_at) < _INDEX_TTL_SEC:
         return
 
+    curated_map = get_curated_brand_names_map()
     db_rows = get_search_rows()
     db_map: dict[str, dict[str, Any]] = {}
     db_entries = []
@@ -80,13 +86,24 @@ def _ensure_index_locked(now: float) -> None:
             "grade": s.get("grade"),
             "in_db": True,
         }
+        bnames = list(curated_map.get(sym, []))
+        try:
+            cp = json.loads(s.get("custom_products_json") or "[]")
+            if isinstance(cp, list):
+                for c in cp:
+                    if isinstance(c, dict) and c.get("name"):
+                        bnames.append(str(c["name"]))
+        except Exception:
+            pass
         db_map[sym] = item
-        db_entries.append(_make_entry(item))
+        db_entries.append(_make_entry(item, bnames))
 
     all_entries = list(db_entries)
+    seen_all = set(db_map.keys())
     for sym, u in _universe_cache.items():
-        if sym in db_map:
+        if sym in seen_all:
             continue
+        seen_all.add(sym)
         all_entries.append(
             _make_entry(
                 {
@@ -98,7 +115,28 @@ def _ensure_index_locked(now: float) -> None:
                     "total_score": None,
                     "grade": None,
                     "in_db": False,
-                }
+                },
+                curated_map.get(sym, []),
+            )
+        )
+    # Also ensure every curated-brand NSE company (e.g. WESTLIFE) is searchable even outside Nifty 500
+    for sym, bnames in curated_map.items():
+        if sym in seen_all:
+            continue
+        seen_all.add(sym)
+        all_entries.append(
+            _make_entry(
+                {
+                    "symbol": sym,
+                    "name": sym,
+                    "sector": "",
+                    "industry": "",
+                    "cmp": None,
+                    "total_score": None,
+                    "grade": None,
+                    "in_db": False,
+                },
+                bnames,
             )
         )
 
@@ -125,7 +163,8 @@ def search_symbols(query: str, scope: str = "all", limit: int = 10) -> list[dict
         entries = _db_entries if sc == "db" else _all_entries
 
         scored_hits: list[tuple[int, float, str, dict[str, Any]]] = []
-        for sym_l, name_l, words, sec_l, ind_l, db_boost, score_tie, item in entries:
+        for sym_l, name_l, words, sec_l, ind_l, brands, db_boost, score_tie, item in entries:
+            matched_brand = None
             if sym_l == q:
                 rank = 0
             elif sym_l.startswith(q):
@@ -139,8 +178,16 @@ def search_symbols(query: str, scope: str = "all", limit: int = 10) -> list[dict
             elif q in sec_l or q in ind_l:
                 rank = 5
             else:
-                continue
-            scored_hits.append((rank * 10 + db_boost, score_tie, item["symbol"], item))
+                for b in brands:
+                    if q in b.lower():
+                        matched_brand = b
+                        break
+                if matched_brand is not None:
+                    rank = 2  # surface iconic brand hits prominently!
+                else:
+                    continue
+            out = {**item, "matched_brand": matched_brand} if matched_brand else item
+            scored_hits.append((rank * 10 + db_boost, score_tie, item["symbol"], out))
 
         scored_hits.sort(key=lambda t: (t[0], t[1], t[2]))
         result = [t[3] for t in scored_hits[:lim]]

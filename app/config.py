@@ -105,3 +105,28 @@ def is_financial_sector(sector: str | None, industry: str | None = None) -> bool
     if (sector or "").strip().lower() in FINANCIAL_SECTORS:
         return True
     return False
+
+
+SECTOR_ALIASES = {
+    "realty": "Real Estate",
+    "it": "Technology",
+    "information technology": "Technology",
+    "fmcg": "Consumer Defensive",
+    "consumer staples": "Consumer Defensive",
+    "consumer discretionary": "Consumer Cyclical",
+    "telecom": "Communication Services",
+    "telecommunication": "Communication Services",
+    "materials": "Basic Materials",
+    "auto": "Consumer Cyclical",
+    "automobile": "Consumer Cyclical",
+    "pharma": "Healthcare",
+}
+
+
+def normalize_sector(sector: str | None) -> str | None:
+    if sector is None:
+        return None
+    s = str(sector).strip()
+    if not s:
+        return None
+    return SECTOR_ALIASES.get(s.lower(), s)

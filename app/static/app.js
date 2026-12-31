@@ -308,6 +308,7 @@
   const VIEW_TITLES = {
     overview: ["Market Overview", "Long-term fundamental compounder discovery"],
     screener: ["Stock Screener", "Filter & rank NSE/BSE equities by fundamentals and valuation"],
+    trends: ["Market Trends & Movers", "Top gainers, losers, volume surges, turnover leaders & sector heatmap"],
     watchlists: ["Watchlists", "Track high-conviction ideas and buy-on-dip candidates"],
     "corporate-actions": ["Dividends & Corporate Actions", "Dividend yields, payouts, bonus shares, stock splits, demergers & buybacks (NSE + yfinance)"],
     import: ["Scan & Import", "Scan Nifty 500 via yfinance or upload Screener.in CSV/Excel"],
@@ -326,12 +327,194 @@
 
     if (view === "overview") loadOverview();
     if (view === "screener") loadScreener();
+    if (view === "trends") loadTrends();
     if (view === "watchlists") loadWatchlists();
     if (view === "corporate-actions") loadCorporateActions();
     if (view === "import") { loadSchedulerStatus(); loadImportLogs(); }
     if (view === "ai-hub") loadAiHub();
     if (view === "settings") loadSettings();
   };
+
+  // ---------- Market Trends & Movers View ----------
+  let trState = { tf: "1d", sector: "", cap: "", cat: "overview", pollTimer: null };
+
+  function fmtVol(v) {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    const n = Number(v);
+    if (n >= 1e7) return `${(n / 1e7).toFixed(2)} Cr`;
+    if (n >= 1e5) return `${(n / 1e5).toFixed(2)} L`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return Math.round(n).toLocaleString("en-IN");
+  }
+
+  function renderTrendTable(title, subtitle, rows, mode = "return") {
+    const body = (rows || []).length
+      ? rows.map((s) => {
+          const ret = s.selected_return;
+          const retHtml = ret == null ? "—" : `<strong class="${ret >= 0 ? "sig-bull" : "sig-bear"}">${ret >= 0 ? "+" : ""}${Number(ret).toFixed(2)}%</strong>`;
+          let thirdCol = "";
+          if (mode === "vol_surge") {
+            const vr = s.volume_ratio;
+            thirdCol = `<td class="num"><strong class="${vr >= 2 ? "sig-bull" : ""}">${vr != null ? `${Number(vr).toFixed(2)}x` : "—"}</strong></td><td class="num muted">${fmtVol(s.day_volume)}</td>`;
+          } else if (mode === "high_volume") {
+            thirdCol = `<td class="num"><strong>${fmtVol(s.day_volume)}</strong></td><td class="num muted">${s.volume_ratio != null ? `${Number(s.volume_ratio).toFixed(2)}x` : "—"}</td>`;
+          } else if (mode === "turnover") {
+            thirdCol = `<td class="num"><strong>₹${fmtNum(s.turnover_cr, 1)} Cr</strong></td><td class="num muted">${fmtVol(s.day_volume)}</td>`;
+          } else if (mode === "52w") {
+            const p52 = s.pct_from_52w_high;
+            thirdCol = `<td class="num"><strong class="${p52 >= -5 ? "sig-bull" : "sig-bear"}">${fmtNum(p52, 1, "%")}</strong></td><td class="num muted">${fmtInr(s.week_52_high, 0)}</td>`;
+          } else {
+            thirdCol = `<td class="num">${s.volume_ratio != null ? `${Number(s.volume_ratio).toFixed(1)}x` : fmtVol(s.day_volume)}</td><td class="num">${s.grade ? `<span class="grade-pill ${gradeClass(s.grade)}">${esc(s.grade)}</span>` : "—"}</td>`;
+          }
+          return `<tr onclick="openStock('${esc(s.symbol)}')" style="cursor:pointer">
+            <td><div class="sym-cell"><span class="sym-code">${esc(s.symbol)}</span><span class="sym-name" style="max-width:140px">${esc(s.sector || "")}</span></div></td>
+            <td class="num">${fmtInr(s.cmp, 1)}</td>
+            <td class="num">${retHtml}</td>
+            ${thirdCol}
+          </tr>`;
+        }).join("")
+      : `<tr><td colspan="5" class="muted" style="text-align:center;padding:22px;">No matching stocks — click <strong>↻ Refresh Live Trends</strong> to pull fresh daily/volume data.</td></tr>`;
+
+    let col4 = "Vol Ratio", col5 = "Grade";
+    if (mode === "vol_surge") { col4 = "Vol / 20D"; col5 = "Volume"; }
+    else if (mode === "high_volume") { col4 = "Volume"; col5 = "Vol / 20D"; }
+    else if (mode === "turnover") { col4 = "Turnover"; col5 = "Volume"; }
+    else if (mode === "52w") { col4 = "vs 52W Hi"; col5 = "52W High"; }
+
+    return `<div class="card">
+      <div class="card-header">
+        <div><h3>${esc(title)}</h3><div class="muted" style="font-size:11.5px">${esc(subtitle)}</div></div>
+        <span class="muted" style="font-size:11.5px">${(rows || []).length} stocks</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead><tr><th>Stock</th><th class="num">CMP</th><th class="num">${esc(trState.tf.toUpperCase())} %</th><th class="num">${col4}</th><th class="num">${col5}</th></tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+
+  async function loadTrends() {
+    try {
+      const qs = new URLSearchParams({ timeframe: trState.tf, limit: trState.cat === "overview" ? "10" : "25" });
+      if (trState.sector) qs.set("sector", trState.sector);
+      if (trState.cap) qs.set("cap_tier", trState.cap);
+      const data = await api(`/api/trends?${qs.toString()}`);
+
+      // Populate sector dropdown
+      const secSel = $("#trSectorSelect");
+      const curSec = trState.sector;
+      secSel.innerHTML = `<option value="">All Sectors</option>` + (data.sectors || []).map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+      secSel.value = curSec;
+      $("#trClearSectorBtn").classList.toggle("hidden", !curSec);
+
+      // Freshness pill
+      const fp = $("#trFreshness");
+      if (data.trends_updated_at) {
+        const fm = freshnessMeta(data.trends_updated_at);
+        fp.className = `fresh-pill ${fm.cls}`;
+        fp.title = `Trends snapshot refreshed: ${fm.full}`;
+        fp.innerHTML = `<span class="fresh-dot"></span>Trends ${esc(fm.text)}`;
+        fp.classList.remove("hidden");
+      } else {
+        fp.classList.add("hidden");
+      }
+
+      // Breadth KPIs
+      const b = data.breadth || {};
+      $("#trKpiAD").innerHTML = `<span class="sig-bull">${b.advancers || 0}</span> / <span class="sig-bear">${b.decliners || 0}</span>`;
+      $("#trKpiADHint").textContent = `A/D Ratio: ${b.adv_dec_ratio ?? 0} · ${data.total_in_scope} stocks`;
+      $("#trKpi200").textContent = `${b.above_200dma || 0}`;
+      $("#trKpi50Hint").textContent = `Above 50-DMA: ${b.above_50dma || 0}`;
+      $("#trKpi52H").textContent = `${b.near_52w_high || 0}`;
+      $("#trKpiVolSurge").textContent = `${b.volume_surges || 0}`;
+
+      const topSec = (data.sector_performance || []).find((x) => x.avg_return !== null);
+      if (topSec) {
+        $("#trKpiTopSec").textContent = topSec.sector;
+        $("#trKpiTopSecHint").innerHTML = `<strong class="${topSec.avg_return >= 0 ? "sig-bull" : "sig-bear"}">${topSec.avg_return >= 0 ? "+" : ""}${topSec.avg_return.toFixed(2)}%</strong> avg (${trState.tf.toUpperCase()})`;
+      } else {
+        $("#trKpiTopSec").textContent = "—";
+        $("#trKpiTopSecHint").textContent = "Refresh trends";
+      }
+
+      // Sector heatmap
+      $("#trSectorHeat").innerHTML = (data.sector_performance || []).map((sp) => {
+        const ret = sp.avg_return;
+        const cls = ret == null ? "" : (ret >= 0 ? "heat-up" : "heat-down");
+        const active = trState.sector === sp.sector ? "active" : "";
+        return `<div class="heat-tile ${cls} ${active}" data-heat-sector="${esc(sp.sector)}">
+          <div class="heat-name" title="${esc(sp.sector)}">${esc(sp.sector)}</div>
+          <div class="heat-val ${ret == null ? "muted" : (ret >= 0 ? "sig-bull" : "sig-bear")}">${ret == null ? "—" : `${ret >= 0 ? "+" : ""}${ret.toFixed(2)}%`}</div>
+          <div class="heat-meta">
+            <span>${sp.advancers}↑ / ${sp.decliners}↓</span>
+            <span>${sp.top_gainer ? `${esc(sp.top_gainer.symbol)}` : `${sp.count} stks`}</span>
+          </div>
+        </div>`;
+      }).join("");
+
+      $$("#trSectorHeat [data-heat-sector]").forEach((tile) => {
+        tile.onclick = () => {
+          const sec = tile.dataset.heatSector;
+          trState.sector = trState.sector === sec ? "" : sec;
+          loadTrends();
+        };
+      });
+
+      // Category leaderboards
+      const c = data.categories || {};
+      const box = $("#trTablesContainer");
+      const tfLabel = trState.tf.toUpperCase();
+      if (trState.cat === "overview") {
+        box.innerHTML = `<div class="trends-grid-2">
+          ${renderTrendTable("Top Gainers", `Highest ${tfLabel} % gainers`, c.top_gainers, "return")}
+          ${renderTrendTable("Top Losers", `Steepest ${tfLabel} % decliners`, c.top_losers, "return")}
+          ${renderTrendTable("Volume Surges (vs 20D Avg)", "Unusual trading activity spikes", c.volume_surge, "vol_surge")}
+          ${renderTrendTable("Large Volume Leaders", "Highest session share volume", c.high_volume, "high_volume")}
+        </div>`;
+      } else if (trState.cat === "top_gainers") {
+        box.innerHTML = renderTrendTable("Top Gainers", `Highest ${tfLabel} % gainers`, c.top_gainers, "return");
+      } else if (trState.cat === "top_losers") {
+        box.innerHTML = renderTrendTable("Top Losers", `Steepest ${tfLabel} % decliners`, c.top_losers, "return");
+      } else if (trState.cat === "volume_surge") {
+        box.innerHTML = renderTrendTable("Volume Surges (vs 20D Avg)", "Stocks trading above normal 20-day average volume", c.volume_surge, "vol_surge");
+      } else if (trState.cat === "high_volume") {
+        box.innerHTML = renderTrendTable("Large Volume Leaders", "Highest session share volume", c.high_volume, "high_volume");
+      } else if (trState.cat === "most_active_value") {
+        box.innerHTML = renderTrendTable("Most Active by Value (₹ Turnover)", "Highest traded rupee value (CMP × Volume)", c.most_active_value, "turnover");
+      } else if (trState.cat === "near_52w_high") {
+        box.innerHTML = renderTrendTable("Near 52-Week High", "Potential breakout & relative strength leaders", c.near_52w_high, "52w");
+      } else if (trState.cat === "near_52w_low") {
+        box.innerHTML = renderTrendTable("Deep Pullbacks (vs 52W High)", "Largest drawdowns from peak — contrarian watchlist", c.near_52w_low, "52w");
+      } else if (trState.cat === "uptrend_leaders") {
+        box.innerHTML = renderTrendTable("Strong Uptrend Leaders", "Stocks with CMP > 50-DMA > 200-DMA", c.uptrend_leaders, "return");
+      }
+
+      if (data.refresh_status?.running) ensureTrendsPolling();
+    } catch (err) {
+      toast(`Market Trends error: ${err.message}`, "err");
+    }
+  }
+
+  function ensureTrendsPolling() {
+    if (trState.pollTimer) return;
+    const btn = $("#trRefreshBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Refreshing..."; }
+    trState.pollTimer = setInterval(async () => {
+      try {
+        const st = await api("/api/trends/refresh-status");
+        if (btn) btn.textContent = `Refreshing ${Math.round(st.progress_pct || 0)}%...`;
+        if (!st.running) {
+          clearInterval(trState.pollTimer);
+          trState.pollTimer = null;
+          if (btn) { btn.disabled = false; btn.textContent = "↻ Refresh Live Trends"; }
+          toast(`Trends updated for ${st.updated}/${st.total} stocks`, st.error ? "err" : "ok");
+          if (state.view === "trends") loadTrends();
+        }
+      } catch { /* ignore */ }
+    }, 1500);
+  }
 
   // ---------- Overview ----------
   async function loadOverview() {
@@ -644,8 +827,18 @@
       </div>`;
     }).join("");
 
+    const pp = s.products_portfolio || { items: [] };
+    const brandPreviewHtml = (pp.items || []).length
+      ? `<div class="brand-preview-strip">
+          <span class="muted" style="font-weight:600;font-size:11px;text-transform:uppercase;">Brands / Products:</span>
+          ${pp.items.slice(0, 6).map((b) => `<span class="tag tag-info">${esc(b.name)}</span>`).join("")}
+          ${pp.items.length > 6 ? `<button class="btn-link" style="font-size:11.5px" onclick="document.querySelector('.dtab[data-dtab=products]')?.click()">+${pp.items.length - 6} more →</button>` : `<button class="btn-link" style="font-size:11.5px" onclick="document.querySelector('.dtab[data-dtab=products]')?.click()">Manage →</button>`}
+        </div>`
+      : "";
+
     $("#dtab-overview").innerHTML = `
       <div class="mb-12">${tagsHtml}</div>
+      ${brandPreviewHtml}
       <div class="chart-row">
         <div class="card" style="padding:10px;">${svgRadarChart(s)}</div>
         <div class="card" style="padding:12px;">
@@ -727,7 +920,16 @@
       <div class="card"><h4 class="mb-8">Business Profile</h4><p class="muted" style="line-height:1.65">${esc(s.summary || "No business description available.")}</p></div>
     `;
 
-    // Tab 3: Dividends & Corporate Actions
+    // Tab 4: Shareholding & 5 Peers (peers instant; NSE XBRL lazy-loaded + cached in SQLite)
+    renderDrawerShareholdingTab(s, s.shareholding && s.shareholding.quarter_date ? s.shareholding : null, false);
+    if ($('.dtab[data-dtab="shareholding"]')?.classList.contains("active") && !(s.shareholding && s.shareholding.source === "NSE SEBI XBRL")) {
+      loadStockShareholding(s.symbol, false);
+    }
+
+    // Tab 5: Products & Brands Portfolio
+    renderDrawerProductsTab(s);
+
+    // Tab 5: Dividends & Corporate Actions
     renderDrawerActionsTab(s);
 
     // Tab 4: AI Research
@@ -1093,6 +1295,334 @@
       mainSvg.addEventListener("touchstart", handleTouch, { passive: true });
       mainSvg.addEventListener("touchmove", handleTouch, { passive: true });
     }
+  }
+
+  // ---------- Shareholding Composition & 5 Peers Comparison Tab ----------
+  async function loadStockShareholding(symbol, refresh = false) {
+    const holder = $("#shpLiveArea");
+    if (holder) {
+      holder.innerHTML = `<div class="muted" style="padding:26px 0;text-align:center;">Fetching official NSE SEBI XBRL shareholding pattern for <strong>${esc(symbol)}</strong>...</div>`;
+    }
+    try {
+      const data = await api(`/api/stocks/${encodeURIComponent(symbol)}/shareholding?refresh=${refresh}`);
+      if (!state.currentStock || state.currentStock.symbol !== symbol) return;
+      state.currentStock.shareholding = data;
+      renderDrawerShareholdingTab(state.currentStock, data, false);
+    } catch (err) {
+      if (holder) holder.innerHTML = `<div class="tag tag-flag">Could not load shareholding: ${esc(err.message)}</div>`;
+    }
+  }
+
+  function svgDonutChart(segments) {
+    const size = 180, r = 64, cx = 90, cy = 90;
+    const circ = 2 * Math.PI * r;
+    const nonZero = segments.filter((seg) => seg.val > 0);
+    if (!nonZero.length) {
+      return `<div class="muted" style="text-align:center;padding:40px 0;">No data</div>`;
+    }
+    let offset = 0;
+    const arcs = nonZero.map((seg) => {
+      const len = (seg.val / 100) * circ;
+      const el = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${seg.color}" stroke-width="24"
+        stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"
+        transform="rotate(-90 ${cx} ${cy})"><title>${esc(seg.label)}: ${seg.val.toFixed(2)}%</title></circle>`;
+      offset += len;
+      return el;
+    }).join("");
+    const total = nonZero.reduce((a, b) => a + b.val, 0);
+    return `<svg viewBox="0 0 ${size} ${size}" width="180" height="180" style="display:block;margin:0 auto;">
+      <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="var(--bg-input)" stroke-width="24"/>
+      ${arcs}
+      <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="var(--text)" font-size="16" font-weight="800">${total.toFixed(1)}%</text>
+      <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="var(--text-dim)" font-size="10">Ownership</text>
+    </svg>`;
+  }
+
+  function renderDrawerShareholdingTab(s, shp, showLoading = false) {
+    const segs = shp ? [
+      { label: "Promoter & Group", val: Number(shp.promoter || 0), color: "#4f7cff" },
+      { label: "FII / FPI", val: Number(shp.fii || 0), color: "#10b981" },
+      { label: "DII (MF / Ins / Banks)", val: Number(shp.dii || 0), color: "#818cf8" },
+      { label: "Retail & Public", val: Number(shp.public_retail || 0), color: "#f59e0b" },
+      { label: "Emp Trusts / Govt", val: Number((shp.employee_trusts || 0) + (shp.government || 0)), color: "#06b6d4" },
+    ] : [];
+
+    const bd = shp?.breakdown || {};
+    const pledge = shp?.pledge_pct;
+    const pledgeBadge = pledge != null
+      ? `<span class="tag ${pledge <= 1 ? "tag-good" : (pledge <= 10 ? "tag-warn" : "tag-flag")}">Pledged: ${pledge.toFixed(2)}%</span>`
+      : "";
+
+    const shpContent = shp ? `
+      <div class="shp-layout">
+        <div>${svgDonutChart(segs)}</div>
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span class="tag tag-good">${esc(shp.source || "NSE")}</span>
+            ${shp.quarter_date ? `<span class="muted" style="font-size:12px;">Quarter ended: <strong>${esc(shp.quarter_date)}</strong></span>` : ""}
+            ${pledgeBadge}
+          </div>
+          <div class="shp-stacked-bar">
+            ${segs.filter((x) => x.val > 0).map((x) => `<div style="width:${x.val}%;background:${x.color}" title="${esc(x.label)}: ${x.val.toFixed(2)}%"></div>`).join("")}
+          </div>
+          <div class="shp-legend">
+            ${segs.map((x) => `
+              <div class="shp-leg-item">
+                <span><span class="shp-swatch" style="background:${x.color}"></span>${esc(x.label)}</span>
+                <strong>${x.val.toFixed(2)}%</strong>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+
+      ${Object.keys(bd).length ? `
+        <h4 class="mt-16 mb-8" style="font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">Detailed Institutional &amp; Retail Breakdown</h4>
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="ml">Mutual Funds / UTI</div><div class="mv">${fmtNum(bd.mutual_funds, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Insurance Cos.</div><div class="mv">${fmtNum(bd.insurance, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Pension / PF</div><div class="mv">${fmtNum(bd.pension_funds, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Banks / AIF / NBFC</div><div class="mv">${fmtNum((bd.banks || 0) + (bd.aifs || 0) + (bd.nbfcs || 0), 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Retail &amp; HNI Ind.</div><div class="mv" style="color:var(--amber)">${fmtNum(bd.retail_individuals, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Bodies Corporate</div><div class="mv">${fmtNum(bd.bodies_corporate, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">NRIs</div><div class="mv">${fmtNum(bd.nris, 2, "%")}</div></div>
+          <div class="metric-box"><div class="ml">Directors / KMP / IEPF</div><div class="mv">${fmtNum((bd.directors_kmp || 0) + (bd.iepf || 0), 2, "%")}</div></div>
+        </div>
+      ` : ""}
+
+      ${shp.remarks ? `<div class="muted mt-12" style="font-size:11.5px;padding:8px 10px;background:var(--bg-input);border-radius:6px;border-left:3px solid var(--amber);"><strong>Disclosure Note:</strong> ${esc(shp.remarks)}</div>` : ""}
+
+      ${(shp.history || []).length ? `
+        <h4 class="mt-16 mb-8" style="font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">Quarterly Promoter vs Public Trend</h4>
+        <div class="table-wrap">
+          <table class="data-table compact">
+            <thead><tr><th>Quarter Ended</th><th class="num">Promoter %</th><th class="num">Public %</th><th class="num">Emp Trusts %</th></tr></thead>
+            <tbody>
+              ${shp.history.map((h) => `
+                <tr>
+                  <td>${esc(h.date || "—")}</td>
+                  <td class="num"><strong>${fmtNum(h.promoter, 2, "%")}</strong></td>
+                  <td class="num">${fmtNum(h.public, 2, "%")}</td>
+                  <td class="num muted">${fmtNum(h.employee_trusts, 2, "%")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      ` : ""}
+    ` : `<div class="muted" style="padding:22px 0;text-align:center;">
+      ${showLoading ? "Loading official NSE shareholding..." : "Click <strong>↻ Fetch Official NSE Data</strong> to load exact Promoter, FII, DII, Mutual Fund, Insurance, Retail &amp; Pledge breakdown from SEBI XBRL filings."}
+    </div>`;
+
+    // 5 Peers Quick Comparison
+    const peers = s.peers || [];
+    const currentRow = {
+      symbol: s.symbol, name: s.name, sector: s.sector, industry: s.industry,
+      is_financial: s.is_financial, is_current: true, cmp: s.cmp, market_cap_cr: s.market_cap_cr,
+      pe: s.pe, peg: s.peg, pb: s.pb, roe: s.roe, roce: s.roce, roa: s.roa,
+      revenue_cagr_3y: s.revenue_cagr_3y, profit_cagr_3y: s.profit_cagr_3y,
+      debt_to_equity: s.debt_to_equity, dividend_yield: s.dividend_yield,
+      total_score: s.total_score, grade: s.grade,
+    };
+    const peerRows = [currentRow, ...peers];
+
+    const peersHtml = peers.length ? `
+      <div class="table-wrap">
+        <table class="data-table compact">
+          <thead>
+            <tr>
+              <th>Stock</th>
+              <th class="num">MCap</th>
+              <th class="num">CMP</th>
+              <th class="num">P/E</th>
+              <th class="num">P/B</th>
+              <th class="num">ROE%</th>
+              <th class="num">${s.is_financial ? "ROA%" : "ROCE%"}</th>
+              <th class="num">3Y Rev</th>
+              <th class="num">3Y PAT</th>
+              <th class="num">D/E</th>
+              <th class="num">Div%</th>
+              <th class="num">Score</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${peerRows.map((p) => `
+              <tr class="${p.is_current ? "peer-current" : ""}" ${p.is_current ? "" : `onclick="openStock('${esc(p.symbol)}')" style="cursor:pointer"`}>
+                <td>
+                  <div class="sym-cell">
+                    <span class="sym-code">${esc(p.symbol)} ${p.is_current ? `<span class="tag tag-info" style="font-size:9px;padding:1px 5px">Current</span>` : ""}</span>
+                    <span class="sym-name" style="max-width:130px">${esc(p.name || "")}</span>
+                  </div>
+                </td>
+                <td class="num">${fmtMcap(p.market_cap_cr)}</td>
+                <td class="num">${fmtInr(p.cmp, 0)}</td>
+                <td class="num">${fmtNum(p.pe, 1)}</td>
+                <td class="num">${fmtNum(p.pb, 1)}</td>
+                <td class="num">${fmtNum(p.roe, 1, "%")}</td>
+                <td class="num">${fmtNum(s.is_financial ? p.roa : p.roce, 1, "%")}</td>
+                <td class="num">${fmtNum(p.revenue_cagr_3y, 1, "%")}</td>
+                <td class="num">${fmtNum(p.profit_cagr_3y, 1, "%")}</td>
+                <td class="num">${p.is_financial ? `<span class="muted">Fin</span>` : fmtNum(p.debt_to_equity, 2)}</td>
+                <td class="num">${fmtNum(p.dividend_yield, 2, "%")}</td>
+                <td class="num">
+                  <strong style="color:${scoreColor(p.total_score || 0)}">${fmtNum(p.total_score, 1)}</strong>
+                  ${p.grade ? `<span class="grade-pill ${gradeClass(p.grade)}" style="margin-left:3px">${esc(p.grade)}</span>` : ""}
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    ` : `<div class="muted" style="padding:12px 0;">No peers in the same sector/industry found in your local database yet.</div>`;
+
+    $("#dtab-shareholding").innerHTML = `
+      <div class="card mb-16">
+        <div class="card-header">
+          <div>
+            <h4>Shareholding Composition</h4>
+            <div class="muted" style="font-size:11.5px;">Official quarterly NSE / SEBI XBRL pattern (Promoter, FII, DII, Mutual Funds, Retail &amp; Pledge)</div>
+          </div>
+          <button class="btn btn-sm btn-secondary" id="shpRefreshBtn">${shp ? "↻ Refresh" : "↻ Fetch Official NSE Data"}</button>
+        </div>
+        <div id="shpLiveArea">${shpContent}</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h4>5 Closest Peers — Quick Comparison</h4>
+            <div class="muted" style="font-size:11.5px;">Matched by industry/sector &amp; closest market cap · click any peer to open</div>
+          </div>
+        </div>
+        ${peersHtml}
+      </div>
+    `;
+
+    $("#shpRefreshBtn").onclick = () => loadStockShareholding(s.symbol, true);
+  }
+
+  // ---------- Products & Brands Portfolio Tab ----------
+  function renderDrawerProductsTab(s) {
+    const pp = s.products_portfolio || { items: [], count: 0, has_curated: false };
+    const items = pp.items || [];
+    const customEditable = s.custom_products || [];
+
+    // Group by category
+    const groups = new Map();
+    items.forEach((it) => {
+      const cat = it.category || "Portfolio";
+      if (!groups.has(cat)) groups.set(cat, []);
+      groups.get(cat).push(it);
+    });
+
+    const srcBadge = (src) => {
+      if (src === "Curated") return `<span class="tag tag-good">Curated</span>`;
+      if (src === "AI") return `<span class="tag tag-info">AI</span>`;
+      if (src === "Custom") return `<span class="tag tag-warn">Custom</span>`;
+      return `<span class="badge-exchange">${esc(src || "Profile")}</span>`;
+    };
+
+    const groupedHtml = groups.size
+      ? Array.from(groups.entries()).map(([cat, list]) => `
+          <div class="mb-16">
+            <h4 class="mb-8" style="font-size:12.5px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.04em;">${esc(cat)} (${list.length})</h4>
+            <div class="brand-grid">
+              ${list.map((b) => {
+                const isCustom = b.source === "Custom" || b.source === "AI";
+                return `<div class="brand-card">
+                  <div style="min-width:0;">
+                    <div class="brand-card-name">${esc(b.name)}</div>
+                    ${b.note ? `<div class="brand-card-meta">${esc(b.note)}</div>` : ""}
+                    <div style="margin-top:5px;">${srcBadge(b.source)}</div>
+                  </div>
+                  ${isCustom ? `<button class="brand-remove-btn" data-remove-brand="${esc(b.name)}" title="Remove">×</button>` : ""}
+                </div>`;
+              }).join("")}
+            </div>
+          </div>
+        `).join("")
+      : `<div class="card muted mb-16" style="text-align:center;padding:24px;">No known brands/products listed yet for <strong>${esc(s.symbol)}</strong>. Add one below or click <strong>✦ Discover via AI</strong>.</div>`;
+
+    $("#dtab-products").innerHTML = `
+      <div class="card mb-16">
+        <div class="card-header">
+          <div>
+            <h4>Known Brands, Products &amp; Franchises (${items.length})</h4>
+            <div class="muted" style="font-size:11.5px;">${pp.has_curated ? "Includes curated Indian listed-company brand portfolio." : "Auto-extracted from business profile where available — add custom brands or run AI discovery."}</div>
+          </div>
+          <button class="btn btn-sm btn-outline" id="discoverBrandsBtn">✦ Discover via AI</button>
+        </div>
+        <div class="inline-form">
+          <input type="text" id="prodNameInput" placeholder="Brand or product (e.g. Parachute, Zudio)" />
+          <input type="text" id="prodCatInput" placeholder="Category (e.g. Hair Care, QSR)" />
+          <input type="text" id="prodNoteInput" placeholder="Short note (optional)" />
+          <button class="btn btn-sm btn-primary" id="addBrandBtn">+ Add</button>
+        </div>
+        <div id="brandDiscoverBox" class="mt-12"></div>
+      </div>
+      ${groupedHtml}
+    `;
+
+    const persistCustom = async (nextList) => {
+      const updated = await api(`/api/stocks/${encodeURIComponent(s.symbol)}/products`, {
+        method: "PUT",
+        body: JSON.stringify({ items: nextList }),
+      });
+      s.custom_products = nextList;
+      s.products_portfolio = updated;
+      clearTypeaheadCache();
+      renderDrawerProductsTab(s);
+    };
+
+    $("#addBrandBtn").onclick = async () => {
+      const name = $("#prodNameInput").value.trim();
+      if (!name) return toast("Enter a brand or product name", "info");
+      const next = [
+        ...customEditable,
+        {
+          name,
+          category: $("#prodCatInput").value.trim() || "Portfolio",
+          note: $("#prodNoteInput").value.trim(),
+          source: "Custom",
+        },
+      ];
+      try {
+        await persistCustom(next);
+        toast(`Added "${name}" to ${s.symbol}`, "ok");
+      } catch (err) { toast(err.message, "err"); }
+    };
+
+    $$("#dtab-products [data-remove-brand]").forEach((btn) => {
+      btn.onclick = async () => {
+        const target = btn.dataset.removeBrand.toLowerCase();
+        const next = customEditable.filter((x) => (x.name || "").toLowerCase() !== target);
+        try {
+          await persistCustom(next);
+          toast(`Removed "${btn.dataset.removeBrand}"`, "ok");
+        } catch (err) { toast(err.message, "err"); }
+      };
+    });
+
+    $("#discoverBrandsBtn").onclick = async () => {
+      const btn = $("#discoverBrandsBtn");
+      btn.disabled = true; btn.textContent = "Discovering...";
+      try {
+        const res = await api(`/api/stocks/${encodeURIComponent(s.symbol)}/products/discover`, { method: "POST" });
+        if (res.mode === "prompt_only") {
+          $("#brandDiscoverBox").innerHTML = `<div class="muted mb-8" style="font-size:12px">${esc(res.message)}</div><div class="prompt-box" style="max-height:140px">${esc(res.prompt)}</div>`;
+        } else {
+          toast(`Added ${(res.items || []).length} brand/product items via ${res.provider}`, "ok");
+          s.products_portfolio = res.portfolio;
+          s.custom_products = (res.portfolio?.items || []).filter((x) => x.source === "Custom" || x.source === "AI");
+          clearTypeaheadCache();
+          renderDrawerProductsTab(s);
+        }
+      } catch (err) {
+        toast(`AI brand lookup failed: ${err.message}`, "err");
+      } finally {
+        btn.disabled = false; btn.textContent = "✦ Discover via AI";
+      }
+    };
   }
 
   function caBadgeClass(cat) {
@@ -1715,10 +2245,12 @@
           ? `<span class="muted">${fmtInr(s.cmp, 0)}</span><span class="grade-pill ${gradeClass(s.grade)}">${esc(s.grade)}</span>`
           : `<span class="badge-exchange">NSE</span>`;
         const sub = [s.name, s.sector].filter(Boolean).join(" · ");
+        const brandHit = s.matched_brand ? `<span class="tag tag-good" style="margin-top:2px;width:fit-content;">Brand: ${highlightMatch(s.matched_brand, query)}</span>` : "";
         return `<div class="ta-item${idx === activeIdx ? " active" : ""}" data-idx="${idx}" role="option">
           <div class="ta-item-main">
             <span class="ta-sym">${highlightMatch(s.symbol, query)}</span>
             <span class="ta-name">${highlightMatch(sub, query)}</span>
+            ${brandHit}
           </div>
           <div class="ta-item-meta">${badge}</div>
         </div>`;
@@ -1933,6 +2465,29 @@
       toast("Stopping scan after current batch...", "info");
     });
 
+    // Market Trends controls
+    $$("#trTfGroup [data-ttf]").forEach((b) => b.addEventListener("click", () => {
+      $$("#trTfGroup [data-ttf]").forEach((x) => x.classList.toggle("active", x === b));
+      trState.tf = b.dataset.ttf;
+      loadTrends();
+    }));
+    $("#trSectorSelect")?.addEventListener("change", (e) => { trState.sector = e.target.value; loadTrends(); });
+    $("#trCapSelect")?.addEventListener("change", (e) => { trState.cap = e.target.value; loadTrends(); });
+    $("#trClearSectorBtn")?.addEventListener("click", () => { trState.sector = ""; loadTrends(); });
+    $$("#trCatChips [data-tcat]").forEach((c) => c.addEventListener("click", () => {
+      $$("#trCatChips [data-tcat]").forEach((x) => x.classList.toggle("active", x === c));
+      trState.cat = c.dataset.tcat;
+      loadTrends();
+    }));
+    $("#trRefreshBtn")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/trends/refresh", { method: "POST" });
+        if (!res.started) return toast(res.reason || "Already refreshing", "info");
+        toast("Refreshing live trends & volume across all 500 stocks...", "ok");
+        ensureTrendsPolling();
+      } catch (err) { toast(err.message, "err"); }
+    });
+
     // Screener controls
     $("#fApplyBtn").addEventListener("click", loadScreener);
     $("#fResetBtn").addEventListener("click", () => { resetFilterInputs(); loadScreener(); });
@@ -1962,6 +2517,9 @@
         if (db) db.scrollTop = 0;
         if (t.dataset.dtab === "chart" && state.currentStock && !state.chartData) {
           loadStockChart(state.currentStock.symbol, state.chartTf, false);
+        }
+        if (t.dataset.dtab === "shareholding" && state.currentStock && !(state.currentStock.shareholding && state.currentStock.shareholding.source === "NSE SEBI XBRL")) {
+          loadStockShareholding(state.currentStock.symbol, false);
         }
       });
     });

@@ -6,7 +6,7 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from app.config import DB_PATH, DEFAULT_AI_SETTINGS, DEFAULT_SCHEDULER_SETTINGS, DEFAULT_WEIGHTS, UPLOAD_DIR
+from app.config import DB_PATH, DEFAULT_AI_SETTINGS, DEFAULT_SCHEDULER_SETTINGS, DEFAULT_WEIGHTS, UPLOAD_DIR, normalize_sector
 from app.security import decrypt_secret, encrypt_secret
 
 _local = threading.local()
@@ -124,6 +124,21 @@ def init_db() -> None:
                 split_count INTEGER DEFAULT 0,
                 corporate_actions_json TEXT DEFAULT '[]',
                 dividend_history_json TEXT DEFAULT '{}',
+                custom_products_json TEXT DEFAULT '[]',
+                shareholding_json TEXT DEFAULT '{}',
+                shareholding_updated_at TEXT,
+
+                -- Market Trends & Volume Analytics
+                prev_close REAL,
+                change_1d_pct REAL,
+                return_1w REAL,
+                return_1m REAL,
+                return_3m REAL,
+                day_volume REAL,
+                avg_volume_20d REAL,
+                volume_ratio REAL,
+                turnover_cr REAL,
+                trends_updated_at TEXT,
 
                 -- Scoring output
                 total_score REAL,
@@ -257,10 +272,26 @@ def init_db() -> None:
             "split_count": "INTEGER DEFAULT 0",
             "corporate_actions_json": "TEXT DEFAULT '[]'",
             "dividend_history_json": "TEXT DEFAULT '{}'",
+            "custom_products_json": "TEXT DEFAULT '[]'",
+            "shareholding_json": "TEXT DEFAULT '{}'",
+            "shareholding_updated_at": "TEXT",
+            "prev_close": "REAL",
+            "change_1d_pct": "REAL",
+            "return_1w": "REAL",
+            "return_1m": "REAL",
+            "return_3m": "REAL",
+            "day_volume": "REAL",
+            "avg_volume_20d": "REAL",
+            "volume_ratio": "REAL",
+            "turnover_cr": "REAL",
+            "trends_updated_at": "TEXT",
         }
         for col, col_type in migrations.items():
             if col not in existing_cols:
                 conn.execute(f"ALTER TABLE stocks ADD COLUMN {col} {col_type}")
+
+        # Normalize duplicate NSE/yfinance sector labels
+        conn.execute("UPDATE stocks SET sector = 'Real Estate' WHERE LOWER(TRIM(sector)) = 'realty'")
 
         # Ensure default watchlist exists
         conn.execute(
@@ -471,12 +502,16 @@ def deserialize_stock(row: sqlite3.Row | dict[str, Any], include_history: bool =
         d["price_history"] = _safe_json_loads(d.pop("price_history_json", "[]"), [])
         d["corporate_actions"] = _safe_json_loads(d.pop("corporate_actions_json", "[]"), [])
         d["dividend_history"] = _safe_json_loads(d.pop("dividend_history_json", "{}"), {})
+        d["custom_products"] = _safe_json_loads(d.pop("custom_products_json", "[]"), [])
+        d["shareholding"] = _safe_json_loads(d.pop("shareholding_json", "{}"), {})
         d["raw_metrics"] = _safe_json_loads(d.pop("raw_metrics_json", "{}"), {})
     else:
         d["corporate_actions_count"] = len(_safe_json_loads(d.pop("corporate_actions_json", "[]"), []))
         d.pop("annual_financials_json", None)
         d.pop("price_history_json", None)
         d.pop("dividend_history_json", None)
+        d.pop("custom_products_json", None)
+        d.pop("shareholding_json", None)
         d.pop("raw_metrics_json", None)
     return d
 
@@ -497,7 +532,10 @@ STOCK_COLUMNS = {
     "dividend_rate", "dividend_yield_5y_avg", "payout_ratio", "ex_dividend_date",
     "last_dividend_value", "dividend_growth_5y", "dividend_streak_years",
     "last_split_factor", "last_split_date", "bonus_count", "split_count",
-    "corporate_actions_json", "dividend_history_json",
+    "corporate_actions_json", "dividend_history_json", "custom_products_json",
+    "shareholding_json", "shareholding_updated_at",
+    "prev_close", "change_1d_pct", "return_1w", "return_1m", "return_3m",
+    "day_volume", "avg_volume_20d", "volume_ratio", "turnover_cr", "trends_updated_at",
     "total_score", "grade", "growth_score", "profitability_score", "health_score",
     "valuation_score", "momentum_score", "data_coverage", "valuation_zone",
     "thesis_tags_json", "red_flags_json", "strengths_json", "score_breakdown_json",
@@ -516,6 +554,8 @@ def upsert_stock(data: dict[str, Any], preserve_existing_non_null: bool = True) 
         if k in STOCK_COLUMNS:
             payload[k] = v
     payload["symbol"] = symbol
+    if "sector" in payload and payload["sector"] is not None:
+        payload["sector"] = normalize_sector(payload["sector"])
     payload["updated_at"] = utc_now_iso()
 
     if "is_financial" in payload:
@@ -555,11 +595,56 @@ def get_all_stocks(include_history: bool = False) -> list[dict[str, Any]]:
     return [deserialize_stock(r, include_history=include_history) for r in rows]
 
 
+def update_trend_snapshots(rows: list[dict[str, Any]]) -> int:
+    """Fast batch update of 1D/1W/1M/3M price trends and volume/turnover metrics."""
+    if not rows:
+        return 0
+    now = utc_now_iso()
+    with _write_lock:
+        conn = get_conn()
+        cur = conn.executemany(
+            """
+            UPDATE stocks SET
+                cmp = COALESCE(?, cmp),
+                prev_close = COALESCE(?, prev_close),
+                change_1d_pct = COALESCE(?, change_1d_pct),
+                return_1w = COALESCE(?, return_1w),
+                return_1m = COALESCE(?, return_1m),
+                return_3m = COALESCE(?, return_3m),
+                day_volume = COALESCE(?, day_volume),
+                avg_volume_20d = COALESCE(?, avg_volume_20d),
+                volume_ratio = COALESCE(?, volume_ratio),
+                turnover_cr = COALESCE(?, turnover_cr),
+                trends_updated_at = ?
+            WHERE symbol = ?
+            """,
+            [
+                (
+                    r.get("cmp"),
+                    r.get("prev_close"),
+                    r.get("change_1d_pct"),
+                    r.get("return_1w"),
+                    r.get("return_1m"),
+                    r.get("return_3m"),
+                    r.get("day_volume"),
+                    r.get("avg_volume_20d"),
+                    r.get("volume_ratio"),
+                    r.get("turnover_cr"),
+                    now,
+                    r["symbol"],
+                )
+                for r in rows
+            ],
+        )
+        conn.commit()
+        return cur.rowcount
+
+
 def get_search_rows() -> list[dict[str, Any]]:
-    """Lightweight projection for autocomplete search — skips all JSON blobs."""
+    """Lightweight projection for autocomplete search — skips heavy JSON blobs."""
     rows = get_conn().execute(
         """
-        SELECT symbol, name, sector, industry, cmp, total_score, grade
+        SELECT symbol, name, sector, industry, cmp, total_score, grade, custom_products_json
         FROM stocks
         ORDER BY COALESCE(total_score, -1) DESC
         """

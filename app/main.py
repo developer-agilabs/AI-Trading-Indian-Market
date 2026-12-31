@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -12,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai_research import build_research_prompt, run_ai_research
+from app.brands import discover_brands_via_ai, get_stock_products
 from app.config import APP_ENV, APP_NAME, APP_VERSION, CORS_ORIGINS, DEFAULT_WEIGHTS, STATIC_DIR, UPLOAD_DIR
 from app.db import (
     add_to_watchlist,
@@ -55,8 +57,11 @@ from app.security import (
     verify_session_token,
 )
 from app.fetchers.screener_importer import parse_screener_file
+from app.fetchers.shareholding import fetch_nse_shareholding
 from app.fetchers.technicals import fetch_stock_chart_and_technicals
+from app.fetchers.trends_fetcher import trends_refresh_manager
 from app.fetchers.yfinance_fetcher import fetch_stock_yfinance
+from app.peers import get_stock_peers
 from app.scanner import rescore_all_stocks, scan_manager
 from app.scheduler import normalize_scheduler_config, refresh_scheduler
 from app.scoring import score_stock
@@ -172,6 +177,10 @@ class UserNoteUpdate(BaseModel):
     thesis: str = ""
     risks: str = ""
     checklist: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProductsUpdate(BaseModel):
+    items: list[dict[str, str]] = Field(default_factory=list)
 
 
 class AIResearchRequest(BaseModel):
@@ -501,8 +510,119 @@ def api_stock_detail(symbol: str) -> dict[str, Any]:
     s["watchlist_ids"] = get_symbol_watchlist_ids(symbol)
     s["ai_research"] = get_ai_research_for_symbol(symbol)
     s["user_note"] = get_user_note(symbol)
+    s["products_portfolio"] = get_stock_products(s)
+    s["peers"] = get_stock_peers(s, limit=5)
     s["research_prompt"] = build_research_prompt(s)
     return s
+
+
+@app.get("/api/stocks/{symbol}/shareholding")
+def api_stock_shareholding(symbol: str, refresh: bool = Query(default=False)) -> dict[str, Any]:
+    clean = symbol.strip().upper()
+    s = get_stock(clean, include_history=True)
+    if not s:
+        raise HTTPException(status_code=404, detail=f"Stock '{clean}' not found.")
+
+    cached = s.get("shareholding") or {}
+    if not refresh and cached.get("quarter_date") and cached.get("source") == "NSE SEBI XBRL":
+        return cached
+
+    data = fetch_nse_shareholding(clean)
+    if data:
+        update_payload: dict[str, Any] = {
+            "symbol": clean,
+            "shareholding_json": json.dumps(data),
+            "shareholding_updated_at": utc_now_iso(),
+        }
+        if data.get("promoter") is not None:
+            update_payload["promoter_holding"] = data["promoter"]
+        if data.get("fii") is not None:
+            update_payload["fii_holding"] = data["fii"]
+        if data.get("dii") is not None:
+            update_payload["dii_holding"] = data["dii"]
+        if data.get("pledge_pct") is not None:
+            update_payload["promoter_pledge"] = data["pledge_pct"]
+        upsert_stock(update_payload, preserve_existing_non_null=True)
+        # Rescore with exact official NSE Promoter/Pledge %
+        merged = get_stock(clean, include_history=False)
+        if merged:
+            sc = score_stock(merged, weights=get_weights())
+            sc["symbol"] = clean
+            upsert_stock(sc, preserve_existing_non_null=True)
+        return data
+
+    if cached:
+        return cached
+
+    # Fallback estimate from stored yfinance/Screener columns
+    prom = float(s["promoter_holding"]) if s.get("promoter_holding") is not None else 0.0
+    fii = float(s["fii_holding"]) if s.get("fii_holding") is not None else 0.0
+    dii = float(s["dii_holding"]) if s.get("dii_holding") is not None else 0.0
+    pub = round(max(0.0, 100.0 - prom - fii - dii), 2)
+    return {
+        "promoter": prom,
+        "fii": fii,
+        "dii": dii,
+        "public_retail": pub,
+        "employee_trusts": 0.0,
+        "government": 0.0,
+        "pledge_pct": s.get("promoter_pledge"),
+        "breakdown": {},
+        "history": [],
+        "quarter_date": None,
+        "source": "Estimated (DB Snapshot)",
+        "fetched_at": s.get("last_fetched_at") or utc_now_iso(),
+    }
+
+
+@app.put("/api/stocks/{symbol}/products")
+def api_save_stock_products(symbol: str, payload: ProductsUpdate) -> dict[str, Any]:
+    clean = symbol.strip().upper()
+    s = get_stock(clean, include_history=False)
+    if not s:
+        raise HTTPException(status_code=404, detail=f"Stock '{clean}' not found.")
+    sanitized = []
+    for it in payload.items[:60]:
+        name = str(it.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        sanitized.append({
+            "name": name,
+            "category": str(it.get("category") or "Portfolio").strip()[:40],
+            "note": str(it.get("note") or "").strip()[:140],
+            "source": str(it.get("source") or "Custom").strip()[:20],
+        })
+    upsert_stock({"symbol": clean, "custom_products_json": json.dumps(sanitized)}, preserve_existing_non_null=True)
+    invalidate_search_index()
+    updated = get_stock(clean, include_history=True)
+    return get_stock_products(updated)
+
+
+@app.post("/api/stocks/{symbol}/products/discover")
+async def api_discover_stock_products(symbol: str) -> dict[str, Any]:
+    clean = symbol.strip().upper()
+    s = get_stock(clean, include_history=True)
+    if not s:
+        raise HTTPException(status_code=404, detail=f"Stock '{clean}' not found.")
+    try:
+        res = await discover_brands_via_ai(s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    if res.get("mode") == "discovered" and res.get("items"):
+        existing = s.get("custom_products") or []
+        merged = list(existing)
+        seen = {str(x.get("name") or "").strip().lower() for x in merged}
+        for it in res["items"]:
+            if it["name"].lower() not in seen:
+                merged.append(it)
+                seen.add(it["name"].lower())
+        upsert_stock({"symbol": clean, "custom_products_json": json.dumps(merged[:60])}, preserve_existing_non_null=True)
+        invalidate_search_index()
+        updated = get_stock(clean, include_history=True)
+        res["portfolio"] = get_stock_products(updated)
+    return res
 
 
 @app.get("/api/stocks/{symbol}/chart")
@@ -567,6 +687,193 @@ async def api_ai_research(symbol: str, payload: AIResearchRequest | None = None)
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))
+
+
+# ---------- Market Trends & Movers ----------
+
+@app.get("/api/trends")
+def api_trends(
+    timeframe: str = Query(default="1d"),
+    sector: str = Query(default=""),
+    cap_tier: str = Query(default=""),
+    limit: int = Query(default=15, ge=5, le=50),
+) -> dict[str, Any]:
+    tf = timeframe.lower().strip()
+    tf_col_map = {
+        "1d": "change_1d_pct",
+        "1w": "return_1w",
+        "1m": "return_1m",
+        "3m": "return_3m",
+        "1y": "return_1y",
+    }
+    if tf not in tf_col_map:
+        tf = "1d"
+    ret_col = tf_col_map[tf]
+
+    stocks = get_all_stocks(include_history=False)
+    sec_low = sector.strip().lower()
+
+    def passes_cap(s: dict[str, Any]) -> bool:
+        mcap = s.get("market_cap_cr")
+        if cap_tier == "large":
+            return mcap is not None and mcap >= 50000
+        if cap_tier == "mid":
+            return mcap is not None and 15000 <= mcap < 50000
+        if cap_tier == "small":
+            return mcap is not None and mcap < 15000
+        return True
+
+    cap_pool = [s for s in stocks if passes_cap(s)]
+    pool = [s for s in cap_pool if (not sec_low or (s.get("sector") or "").lower() == sec_low)]
+
+    def pack(s: dict[str, Any]) -> dict[str, Any]:
+        vol = s.get("day_volume") if s.get("day_volume") is not None else s.get("volume")
+        return {
+            "symbol": s["symbol"],
+            "name": s.get("name") or s["symbol"],
+            "sector": s.get("sector") or "Other",
+            "industry": s.get("industry") or "",
+            "cmp": s.get("cmp"),
+            "prev_close": s.get("prev_close"),
+            "market_cap_cr": s.get("market_cap_cr"),
+            "change_1d_pct": s.get("change_1d_pct"),
+            "return_1w": s.get("return_1w"),
+            "return_1m": s.get("return_1m"),
+            "return_3m": s.get("return_3m"),
+            "return_1y": s.get("return_1y"),
+            "selected_return": s.get(ret_col),
+            "day_volume": vol,
+            "avg_volume_20d": s.get("avg_volume_20d"),
+            "volume_ratio": s.get("volume_ratio"),
+            "turnover_cr": s.get("turnover_cr"),
+            "pct_from_52w_high": s.get("pct_from_52w_high"),
+            "week_52_high": s.get("week_52_high"),
+            "week_52_low": s.get("week_52_low"),
+            "dma_50": s.get("dma_50"),
+            "dma_200": s.get("dma_200"),
+            "total_score": s.get("total_score"),
+            "grade": s.get("grade"),
+        }
+
+    adv = dec = unch = above50 = above200 = near_hi = near_lo = vol_surge_cnt = 0
+    latest_ts: str | None = None
+    for s in pool:
+        ts = s.get("trends_updated_at")
+        if ts and (not latest_ts or ts > latest_ts):
+            latest_ts = ts
+        rv = s.get(ret_col)
+        if rv is not None:
+            if rv > 0:
+                adv += 1
+            elif rv < 0:
+                dec += 1
+            else:
+                unch += 1
+        cmp_v = s.get("cmp")
+        if cmp_v and s.get("dma_50") and cmp_v > s["dma_50"]:
+            above50 += 1
+        if cmp_v and s.get("dma_200") and cmp_v > s["dma_200"]:
+            above200 += 1
+        p52h = s.get("pct_from_52w_high")
+        if p52h is not None and p52h >= -5.0:
+            near_hi += 1
+        lo52 = s.get("week_52_low")
+        if cmp_v and lo52 and lo52 > 0 and ((cmp_v - lo52) / lo52) * 100.0 <= 12.0:
+            near_lo += 1
+        vr = s.get("volume_ratio")
+        if vr is not None and vr >= 1.5:
+            vol_surge_cnt += 1
+
+    with_ret = [s for s in pool if s.get(ret_col) is not None]
+    top_gainers = [pack(s) for s in sorted(with_ret, key=lambda x: float(x[ret_col]), reverse=True)[:limit] if float(s[ret_col]) > 0]
+    top_losers = [pack(s) for s in sorted(with_ret, key=lambda x: float(x[ret_col]))[:limit] if float(s[ret_col]) < 0]
+
+    with_vol = [s for s in pool if (s.get("day_volume") or s.get("volume"))]
+    high_volume = [pack(s) for s in sorted(with_vol, key=lambda x: float(x.get("day_volume") or x.get("volume") or 0), reverse=True)[:limit]]
+
+    with_vr = [s for s in pool if s.get("volume_ratio") is not None]
+    volume_surge = [pack(s) for s in sorted(with_vr, key=lambda x: float(x["volume_ratio"]), reverse=True)[:limit]]
+
+    with_to = [s for s in pool if s.get("turnover_cr") is not None]
+    most_active_value = [pack(s) for s in sorted(with_to, key=lambda x: float(x["turnover_cr"]), reverse=True)[:limit]]
+
+    with_52h = [s for s in pool if s.get("pct_from_52w_high") is not None]
+    near_52w_high = [pack(s) for s in sorted(with_52h, key=lambda x: float(x["pct_from_52w_high"]), reverse=True)[:limit]]
+    near_52w_low = [pack(s) for s in sorted(with_52h, key=lambda x: float(x["pct_from_52w_high"]))[:limit]]
+
+    uptrend = [
+        s for s in pool
+        if s.get("cmp") and s.get("dma_50") and s.get("dma_200") and s["cmp"] > s["dma_50"] and s["dma_50"] > s["dma_200"]
+    ]
+    uptrend_leaders = [pack(s) for s in sorted(uptrend, key=lambda x: float(x.get(ret_col) if x.get(ret_col) is not None else -999), reverse=True)[:limit]]
+
+    sec_buckets: dict[str, list[dict[str, Any]]] = {}
+    for s in cap_pool:
+        sec = s.get("sector") or "Other"
+        sec_buckets.setdefault(sec, []).append(s)
+
+    sector_perf = []
+    for sec_name, slist in sec_buckets.items():
+        vals = [float(x[ret_col]) for x in slist if x.get(ret_col) is not None]
+        vrs = [float(x["volume_ratio"]) for x in slist if x.get("volume_ratio") is not None]
+        s_adv = sum(1 for v in vals if v > 0)
+        s_dec = sum(1 for v in vals if v < 0)
+        best = max((x for x in slist if x.get(ret_col) is not None), key=lambda x: float(x[ret_col]), default=None)
+        worst = min((x for x in slist if x.get(ret_col) is not None), key=lambda x: float(x[ret_col]), default=None)
+        sector_perf.append({
+            "sector": sec_name,
+            "count": len(slist),
+            "avg_return": round(sum(vals) / len(vals), 2) if vals else None,
+            "advancers": s_adv,
+            "decliners": s_dec,
+            "avg_vol_ratio": round(sum(vrs) / len(vrs), 2) if vrs else None,
+            "top_gainer": {"symbol": best["symbol"], "return": best[ret_col]} if best else None,
+            "top_loser": {"symbol": worst["symbol"], "return": worst[ret_col]} if worst else None,
+        })
+    sector_perf.sort(key=lambda x: x["avg_return"] if x["avg_return"] is not None else -999, reverse=True)
+
+    return {
+        "timeframe": tf,
+        "sector": sector,
+        "cap_tier": cap_tier,
+        "total_in_scope": len(pool),
+        "has_live_trends": latest_ts is not None,
+        "trends_updated_at": latest_ts,
+        "refresh_status": trends_refresh_manager.get_status(),
+        "sectors": get_sectors(),
+        "breadth": {
+            "advancers": adv,
+            "decliners": dec,
+            "unchanged": unch,
+            "adv_dec_ratio": round(adv / dec, 2) if dec > 0 else (float(adv) if adv > 0 else 0.0),
+            "above_50dma": above50,
+            "above_200dma": above200,
+            "near_52w_high": near_hi,
+            "near_52w_low": near_lo,
+            "volume_surges": vol_surge_cnt,
+        },
+        "sector_performance": sector_perf,
+        "categories": {
+            "top_gainers": top_gainers,
+            "top_losers": top_losers,
+            "high_volume": high_volume,
+            "volume_surge": volume_surge,
+            "most_active_value": most_active_value,
+            "near_52w_high": near_52w_high,
+            "near_52w_low": near_52w_low,
+            "uptrend_leaders": uptrend_leaders,
+        },
+    }
+
+
+@app.post("/api/trends/refresh")
+def api_trends_refresh() -> dict[str, Any]:
+    return trends_refresh_manager.start()
+
+
+@app.get("/api/trends/refresh-status")
+def api_trends_refresh_status() -> dict[str, Any]:
+    return trends_refresh_manager.get_status()
 
 
 @app.get("/api/corporate-actions")
